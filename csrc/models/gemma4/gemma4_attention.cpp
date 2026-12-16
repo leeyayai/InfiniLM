@@ -113,8 +113,8 @@ Gemma4TextAttention::Gemma4TextAttention(
 
         constexpr float kGemma4Scaling = 1.0f;
         const std::vector<int64_t> window_size = is_sliding_
-                                                     ? std::vector<int64_t>{cfg.sliding_window - 1, 0}
-                                                     : std::vector<int64_t>{-1, -1};
+                                                   ? std::vector<int64_t>{cfg.sliding_window - 1, 0}
+                                                   : std::vector<int64_t>{-1, -1};
         attn_ = std::make_shared<infinilm::layers::attention::AttentionLayer>(
             num_attention_heads_, head_dim_, kGemma4Scaling, num_key_value_heads_,
             layer_idx_, kv_cache_k_scale_, kv_cache_v_scale_, attention_backend_,
@@ -294,8 +294,8 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward(
     auto q = q_proj_->forward(runtime, hidden_mut);
     q = q_norm_->forward(runtime, q->view({batch_size * seq_len, num_attention_heads_, head_dim_}));
     infinilm::runtime::Tensor q_reshaped = is_static
-                                               ? q->view({batch_size, seq_len, num_attention_heads_, head_dim_})
-                                               : q->view({seq_len, num_attention_heads_, head_dim_});
+                                             ? q->view({batch_size, seq_len, num_attention_heads_, head_dim_})
+                                             : q->view({seq_len, num_attention_heads_, head_dim_});
     rotary_emb_->forward(runtime, q_reshaped, pos_for_rope, true);
 
     // 2. K, V projection/norm/RoPE or KV reuse
@@ -307,8 +307,8 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward(
 
         auto k_normed = k_norm_->forward(runtime, k_raw->view({batch_size * seq_len, num_key_value_heads_, head_dim_}));
         k_reshaped = is_static
-                         ? k_normed->view({batch_size, seq_len, num_key_value_heads_, head_dim_})
-                         : k_normed->view({seq_len, num_key_value_heads_, head_dim_});
+                       ? k_normed->view({batch_size, seq_len, num_key_value_heads_, head_dim_})
+                       : k_normed->view({seq_len, num_key_value_heads_, head_dim_});
         rotary_emb_->forward(runtime, k_reshaped, pos_for_rope, true);
 
         auto v_normed = ops::op_rms_norm_unscaled(
@@ -317,8 +317,8 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward(
             v_norm_ones_,
             static_cast<float>(rms_norm_eps_));
         v_reshaped = is_static
-                         ? v_normed->view({batch_size, seq_len, num_key_value_heads_, head_dim_})
-                         : v_normed->view({seq_len, num_key_value_heads_, head_dim_});
+                       ? v_normed->view({batch_size, seq_len, num_key_value_heads_, head_dim_})
+                       : v_normed->view({seq_len, num_key_value_heads_, head_dim_});
 
         if (is_kv_store_) {
             shared_kv[layer_idx_] = {k_reshaped, v_reshaped};

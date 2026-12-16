@@ -51,8 +51,8 @@ Gemma4TextParsedConfig parse_gemma4_text_config(
     }
     const auto &root = config->get_config_json();
     const nlohmann::json &text = root.contains("text_config") && root.at("text_config").is_object()
-                                     ? root.at("text_config")
-                                     : root;
+                                   ? root.at("text_config")
+                                   : root;
 
     Gemma4TextParsedConfig cfg;
     cfg.vocab_size = get_or_null<size_t>(text, "vocab_size", 262144);

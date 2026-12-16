@@ -249,8 +249,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
     for (size_t i = 0; i < layers_.size(); ++i) {
         infinilm::runtime::Tensor layer_ple;
         if (cfg_.hidden_size_per_layer_input > 0) {
-            layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view(
-                {batch_size, seq_len, cfg_.hidden_size_per_layer_input});
+            layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view({batch_size, seq_len, cfg_.hidden_size_per_layer_input});
         }
         try {
             hidden_states = layers_[i]->forward(positions, hidden_states, layer_ple, forward_context, shared_kv);

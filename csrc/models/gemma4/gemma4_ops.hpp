@@ -6,15 +6,19 @@
 #include "runtime/tensor.hpp"
 #include "runtime/utils.hpp"
 
+#include <sstream>
 #include <stdexcept>
 #include <vector>
-#include <sstream>
 inline std::string gemma4_shape_str(const infinilm::runtime::Tensor &t) {
-    if (!t) return "null";
+    if (!t) {
+        return "null";
+    }
     std::ostringstream oss;
     oss << "[";
     for (size_t i = 0; i < t->ndim(); ++i) {
-        if (i) oss << ",";
+        if (i) {
+            oss << ",";
+        }
         oss << t->size(i);
     }
     oss << "] dtype=" << static_cast<int>(t->dtype());

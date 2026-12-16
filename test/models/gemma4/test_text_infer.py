@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Phase 1 sanity & HF-alignment test for Gemma 4 text-only inference on InfiniLM (MetaX)."""
-import argparse
-import os
-import torch
-from transformers import AutoTokenizer, Gemma4ForConditionalGeneration
 
-import infinilm
+import argparse
+
+import torch
 from infinilm import _core as infinicore
-from infinilm.infer_engine import InferEngine, GenerationConfig
 from infinilm.cache import StaticKVCacheConfig
 from infinilm.distributed import DistConfig
+from infinilm.infer_engine import GenerationConfig, InferEngine
 from infinilm.modeling_utils import load_model_state_dict_by_file
-
+from transformers import AutoTokenizer, Gemma4ForConditionalGeneration
 
 PROMPTS = [
     "What is the capital of France? Answer in one sentence.",
@@ -32,8 +30,10 @@ def run_hf_eager(model_dir: str, prompts: list[str], max_new_tokens: int):
         text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
         inputs = tok(text, return_tensors="pt").to("cuda")
         with torch.no_grad():
-            out = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        gen_ids = out[0][inputs["input_ids"].shape[1]:].tolist()
+            out = model.generate(
+                **inputs, max_new_tokens=max_new_tokens, do_sample=False
+            )
+        gen_ids = out[0][inputs["input_ids"].shape[1] :].tolist()
         outputs.append((gen_ids, tok.decode(gen_ids, skip_special_tokens=True)))
     del model
     torch.cuda.empty_cache()
@@ -63,7 +63,10 @@ def run_infinilm(model_dir: str, tok, prompts: list[str], max_new_tokens: int):
             top_p=1.0,
         )
         raw_out = engine.generate(input_ids, gen_cfg)
-        gen_ids = [int(t.to_numpy().item()) if hasattr(t, "to_numpy") else int(t) for t in raw_out]
+        gen_ids = [
+            int(t.to_numpy().item()) if hasattr(t, "to_numpy") else int(t)
+            for t in raw_out
+        ]
         outputs.append((gen_ids, tok.decode(gen_ids, skip_special_tokens=True)))
     return outputs
 
@@ -81,10 +84,12 @@ def main():
     lm_outs = run_infinilm(args.model_dir, tok, PROMPTS, args.max_new_tokens)
 
     all_match = True
-    for i, (p, (hf_ids, hf_txt), (lm_ids, lm_txt)) in enumerate(zip(PROMPTS, hf_outs, lm_outs)):
-        match = (hf_ids == lm_ids)
+    for i, (p, (hf_ids, hf_txt), (lm_ids, lm_txt)) in enumerate(
+        zip(PROMPTS, hf_outs, lm_outs)
+    ):
+        match = hf_ids == lm_ids
         all_match = all_match and match
-        print(f"\n--- Prompt {i+1}: {p}")
+        print(f"\n--- Prompt {i + 1}: {p}")
         print(f"  HF EAGER : {hf_txt!r} (ids[:10]={hf_ids[:10]})")
         print(f"  INFINILM : {lm_txt!r} (ids[:10]={lm_ids[:10]})")
         print(f"  EXACT ID MATCH: {match}")
