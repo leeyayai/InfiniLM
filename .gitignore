@@ -34,3 +34,7 @@ __pycache__/
 *.http
 
 *.nsys-rep
+
+# InfiniLM local compiled artifacts
+/python/_infinilm.cpython-*.so
+/python/infinilm/_lib/*.so
