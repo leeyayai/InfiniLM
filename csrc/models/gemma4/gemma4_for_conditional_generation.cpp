@@ -5,7 +5,37 @@
 #include "gemma4_ops.hpp"
 
 #include <exception>
+#include <cstring>
 #include <stdexcept>
+#include <vector>
+
+
+#include <cstdlib>
+#include <fstream>
+namespace {
+void dump_dec_tensor_f32(infinilm::runtime::Runtime &runtime, const char *tag,
+                         const infinilm::runtime::Tensor &t) {
+    const char *dir = std::getenv("GEMMA4_DEC_DUMP_DIR");
+    if (!dir || !*dir || !t) return;
+    auto c = t->is_contiguous() ? t : t->contiguous(runtime);
+    const size_t n = c->numel();
+    std::vector<float> out(n, 0.0f);
+    if (c->dtype() == infinilm::runtime::DataType::kBFloat16) {
+        std::vector<uint16_t> raw(n);
+        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(uint16_t));
+        runtime.syncStream();
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t u = static_cast<uint32_t>(raw[i]) << 16;
+            std::memcpy(&out[i], &u, sizeof(float));
+        }
+    } else if (c->dtype() == infinilm::runtime::DataType::kFloat32) {
+        runtime.memcpyD2H(out.data(), c->data(), n * sizeof(float));
+        runtime.syncStream();
+    }
+    std::ofstream ofs(std::string(dir) + "/lm_" + tag + ".bin", std::ios::binary);
+    ofs.write(reinterpret_cast<const char *>(out.data()), n * sizeof(float));
+}
+} // namespace
 
 namespace infinilm::models::gemma4 {
 
@@ -14,16 +44,152 @@ Gemma4Model::Gemma4Model(
     const Gemma4TextParsedConfig &cfg,
     const std::shared_ptr<infinilm::config::ModelConfig> &model_config,
     const engine::distributed::RankInfo &rank_info,
-    backends::AttentionBackend attention_backend) {
+    backends::AttentionBackend attention_backend)
+    : cfg_(cfg) {
     language_model_ = this->bind_child(
         "language_model",
         std::make_shared<Gemma4TextModel>(runtime, cfg, model_config, rank_info, attention_backend));
+
+    const auto vision_cfg = parse_gemma4_vision_config(model_config);
+    if (vision_cfg.enabled) {
+        vision_tower_ = this->bind_child(
+            "vision_tower",
+            std::make_shared<Gemma4VisionModel>(runtime, vision_cfg));
+        embed_vision_ = this->bind_child(
+            "embed_vision",
+            std::make_shared<Gemma4MultimodalEmbedder>(
+                runtime, vision_cfg.hidden_size, cfg.hidden_size, vision_cfg.rms_norm_eps, vision_cfg.dtype));
+    }
 }
 
 infinilm::runtime::Tensor Gemma4Model::forward(
     const infinilm::InfinilmModel::Input &input,
     infinilm::global_state::ForwardContext &forward_context) const {
-    return language_model_->forward(input, forward_context);
+    const bool has_images = input.pixel_values.has_value() && !input.pixel_values->empty();
+    if (!has_images) {
+        return language_model_->forward(input, forward_context);
+    }
+
+    if (!vision_tower_ || !embed_vision_) {
+        throw std::runtime_error("Gemma4Model received pixel_values but vision_tower is not configured");
+    }
+    if (!input.input_ids.has_value()) {
+        throw std::invalid_argument("Gemma4Model::forward requires input_ids");
+    }
+    if (!input.tgt_sizes.has_value() || input.tgt_sizes->size() != input.pixel_values->size()) {
+        throw std::invalid_argument(
+            "Gemma4Model::forward requires tgt_sizes (image_position_ids) matching pixel_values count");
+    }
+
+    auto &runtime = forward_context.require_runtime();
+    const auto &input_ids = input.input_ids.value();
+    if (input_ids->ndim() != 2 || input_ids->size(0) != 1) {
+        throw std::invalid_argument("Gemma4Model multimodal prefill currently expects input_ids [1, seq_len]");
+    }
+    const size_t seq_len = input_ids->size(1);
+
+    // Control-plane scan of input_ids to locate multimodal placeholders.
+    auto ids_contig = input_ids->is_contiguous() ? input_ids : input_ids->contiguous(runtime);
+    std::vector<int64_t> ids_host(seq_len);
+    const auto cpu = infinilm::runtime::Device(infinilm::runtime::Device::Type::kCpu, 0);
+    if (ids_contig->device() == cpu) {
+        std::memcpy(ids_host.data(), ids_contig->data(), ids_contig->nbytes());
+    } else {
+        runtime.memcpyD2H(ids_host.data(), ids_contig->data(), ids_contig->nbytes());
+        runtime.syncStream();
+    }
+
+    std::vector<int64_t> llm_ids_host = ids_host;
+    std::vector<std::pair<size_t, size_t>> image_spans;
+    std::vector<std::pair<size_t, size_t>> mm_spans;
+    size_t total_image_slots = 0;
+
+    auto is_mm_token = [&](int64_t id) {
+        return id == cfg_.image_token_id || id == cfg_.video_token_id || id == cfg_.audio_token_id;
+    };
+
+    for (size_t i = 0; i < seq_len;) {
+        if (is_mm_token(ids_host[i])) {
+            const size_t start = i;
+            while (i < seq_len && is_mm_token(ids_host[i])) {
+                llm_ids_host[i] = cfg_.pad_token_id;
+                ++i;
+            }
+            mm_spans.emplace_back(start, i);
+        } else {
+            ++i;
+        }
+    }
+    for (size_t i = 0; i < seq_len;) {
+        if (ids_host[i] == cfg_.image_token_id) {
+            const size_t start = i;
+            while (i < seq_len && ids_host[i] == cfg_.image_token_id) {
+                ++i;
+            }
+            image_spans.emplace_back(start, i);
+            total_image_slots += (i - start);
+        } else {
+            ++i;
+        }
+    }
+
+    // Upload llm_input_ids (with multimodal tokens replaced by pad_token_id).
+    auto llm_ids_dev = infinilm::runtime::Tensor::empty(runtime, {1, seq_len}, infinilm::runtime::DataType::kInt64);
+    auto llm_ids_src = infinilm::runtime::Tensor::from_blob(
+        llm_ids_host.data(), {1, seq_len}, infinilm::runtime::DataType::kInt64, cpu);
+    llm_ids_dev->copy_from(runtime, llm_ids_src);
+    runtime.syncStream();
+
+    // 1. Text token embeddings (scaled by sqrt(hidden_size)).
+    auto inputs_embeds = language_model_->embed_tokens_scaled(runtime, llm_ids_dev);
+
+    // 2. Encode each image via vision_tower + embed_vision and scatter on GPU.
+    std::vector<infinilm::runtime::Tensor> image_feats;
+    image_feats.reserve(input.pixel_values->size());
+    size_t total_feat_tokens = 0;
+    for (size_t idx = 0; idx < input.pixel_values->size(); ++idx) {
+        auto vis = vision_tower_->forward(runtime, (*input.pixel_values)[idx], (*input.tgt_sizes)[idx]);
+        auto proj = embed_vision_->forward(runtime, vis); // [M_i, text_hidden_size]
+        total_feat_tokens += proj->size(0);
+        image_feats.push_back(std::move(proj));
+    }
+
+    if (total_feat_tokens != total_image_slots) {
+        throw std::invalid_argument(
+            "Gemma4Model: image feature token count (" + std::to_string(total_feat_tokens)
+            + ") does not match image_token_id slots (" + std::to_string(total_image_slots) + ")");
+    }
+
+    auto embeds_2d = inputs_embeds->squeeze(0); // [seq_len, H]
+    size_t feat_idx = 0;
+    size_t feat_off = 0;
+    for (const auto &[start, end] : image_spans) {
+        size_t pos = start;
+        while (pos < end) {
+            const size_t avail = image_feats[feat_idx]->size(0) - feat_off;
+            const size_t need = end - pos;
+            const size_t take = std::min(avail, need);
+            auto src_slice = image_feats[feat_idx]->narrow({{0, feat_off, take}});
+            embeds_2d->narrow({{0, pos, take}})->copy_from(runtime, src_slice);
+            pos += take;
+            feat_off += take;
+            if (feat_off == image_feats[feat_idx]->size(0)) {
+                ++feat_idx;
+                feat_off = 0;
+            }
+        }
+    }
+
+    // 3. Optional PLE precomputation: HF computes embed_tokens_per_layer(llm_input_ids)
+    // and projects the post-scatter inputs_embeds via per_layer_model_projection.
+    infinilm::runtime::Tensor per_layer_inputs;
+    if (cfg_.hidden_size_per_layer_input > 0) {
+        per_layer_inputs = language_model_->compute_per_layer_inputs(runtime, llm_ids_dev, inputs_embeds);
+    }
+
+    dump_dec_tensor_f32(runtime, "dec_inputs_embeds", inputs_embeds);
+    dump_dec_tensor_f32(runtime, "dec_per_layer_inputs", per_layer_inputs);
+    return language_model_->forward_from_embeddings(input, inputs_embeds, per_layer_inputs, forward_context);
 }
 
 Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(

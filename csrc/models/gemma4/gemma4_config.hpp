@@ -40,6 +40,11 @@ struct Gemma4TextParsedConfig {
     bool tie_word_embeddings = true;
     bool enable_moe_block = false;
     size_t num_kv_shared_layers = 0;
+    int64_t pad_token_id = 0;
+    int64_t image_token_id = 258880;
+    int64_t audio_token_id = 258881;
+    int64_t video_token_id = 258884;
+    std::string use_bidirectional_attention;
 
     std::vector<std::string> layer_types;
     std::vector<std::string> kv_sharing_modes; // "none", "store", "reuse"
@@ -70,6 +75,28 @@ struct Gemma4TextParsedConfig {
         return (use_double_wide_mlp && is_shared) ? (intermediate_size * 2) : intermediate_size;
     }
 };
+
+
+struct Gemma4VisionParsedConfig {
+    bool enabled = false;
+    size_t hidden_size = 768;
+    size_t intermediate_size = 3072;
+    size_t num_hidden_layers = 16;
+    size_t num_attention_heads = 12;
+    size_t num_key_value_heads = 12;
+    size_t head_dim = 64;
+    size_t patch_size = 16;
+    size_t pooling_kernel_size = 3;
+    size_t position_embedding_size = 10240;
+    double rms_norm_eps = 1e-6;
+    double rope_theta = 100.0;
+    bool standardize = false;
+    bool use_clipped_linears = false;
+    infinilm::runtime::DataType dtype = infinilm::runtime::DataType::kBFloat16;
+};
+
+Gemma4VisionParsedConfig parse_gemma4_vision_config(
+    const std::shared_ptr<infinilm::config::ModelConfig> &config);
 
 Gemma4TextParsedConfig parse_gemma4_text_config(
     const std::shared_ptr<infinilm::config::ModelConfig> &config);

@@ -77,6 +77,11 @@ Gemma4TextParsedConfig parse_gemma4_text_config(
         root, "tie_word_embeddings", get_or_null<bool>(text, "tie_word_embeddings", true));
     cfg.enable_moe_block = get_or_null<bool>(text, "enable_moe_block", false);
     cfg.num_kv_shared_layers = get_or_null<size_t>(text, "num_kv_shared_layers", 0);
+    cfg.pad_token_id = get_or_null<int64_t>(text, "pad_token_id", 0);
+    cfg.image_token_id = get_or_null<int64_t>(root, "image_token_id", 258880);
+    cfg.audio_token_id = get_or_null<int64_t>(root, "audio_token_id", 258881);
+    cfg.video_token_id = get_or_null<int64_t>(root, "video_token_id", 258884);
+    cfg.use_bidirectional_attention = get_or_null<std::string>(text, "use_bidirectional_attention", "");
 
     if (cfg.num_hidden_layers == 0 || cfg.hidden_size == 0 || cfg.num_attention_heads == 0
         || cfg.num_key_value_heads == 0 || cfg.head_dim == 0 || cfg.global_head_dim == 0) {
@@ -126,6 +131,40 @@ Gemma4TextParsedConfig parse_gemma4_text_config(
 
     cfg.sliding_rope = parse_rope_params(text, "sliding_attention", 10000.0);
     cfg.full_rope = parse_rope_params(text, "full_attention", 1000000.0);
+    cfg.dtype = config->get_dtype();
+    return cfg;
+}
+
+
+Gemma4VisionParsedConfig parse_gemma4_vision_config(
+    const std::shared_ptr<infinilm::config::ModelConfig> &config) {
+    Gemma4VisionParsedConfig cfg;
+    if (!config) {
+        return cfg;
+    }
+    const auto &root = config->get_config_json();
+    if (!root.contains("vision_config") || !root.at("vision_config").is_object()) {
+        return cfg;
+    }
+    const auto &vc = root.at("vision_config");
+    cfg.enabled = true;
+    cfg.hidden_size = get_or_null<size_t>(vc, "hidden_size", 768);
+    cfg.intermediate_size = get_or_null<size_t>(vc, "intermediate_size", 3072);
+    cfg.num_hidden_layers = get_or_null<size_t>(vc, "num_hidden_layers", 16);
+    cfg.num_attention_heads = get_or_null<size_t>(vc, "num_attention_heads", 12);
+    cfg.num_key_value_heads = get_or_null<size_t>(vc, "num_key_value_heads", cfg.num_attention_heads);
+    cfg.head_dim = get_or_null<size_t>(vc, "head_dim", cfg.hidden_size / cfg.num_attention_heads);
+    cfg.patch_size = get_or_null<size_t>(vc, "patch_size", 16);
+    cfg.pooling_kernel_size = get_or_null<size_t>(vc, "pooling_kernel_size", 3);
+    cfg.position_embedding_size = get_or_null<size_t>(vc, "position_embedding_size", 10240);
+    cfg.rms_norm_eps = get_or_null<double>(vc, "rms_norm_eps", 1e-6);
+    cfg.standardize = get_or_null<bool>(vc, "standardize", false);
+    cfg.use_clipped_linears = get_or_null<bool>(vc, "use_clipped_linears", false);
+    if (vc.contains("rope_parameters") && vc.at("rope_parameters").is_object()) {
+        cfg.rope_theta = get_or_null<double>(vc.at("rope_parameters"), "rope_theta", 100.0);
+    } else {
+        cfg.rope_theta = get_or_null<double>(vc, "rope_theta", 100.0);
+    }
     cfg.dtype = config->get_dtype();
     return cfg;
 }

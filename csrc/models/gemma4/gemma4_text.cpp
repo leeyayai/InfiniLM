@@ -5,6 +5,35 @@
 #include <exception>
 #include <stdexcept>
 
+
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+namespace {
+void dump_text_tensor_f32(infinilm::runtime::Runtime &runtime, const char *tag,
+                          const infinilm::runtime::Tensor &t) {
+    const char *dir = std::getenv("GEMMA4_DEC_DUMP_DIR");
+    if (!dir || !*dir || !t) return;
+    auto c = t->is_contiguous() ? t : t->contiguous(runtime);
+    const size_t n = c->numel();
+    std::vector<float> out(n, 0.0f);
+    if (c->dtype() == infinilm::runtime::DataType::kBFloat16) {
+        std::vector<uint16_t> raw(n);
+        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(uint16_t));
+        runtime.syncStream();
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t u = static_cast<uint32_t>(raw[i]) << 16;
+            std::memcpy(&out[i], &u, sizeof(float));
+        }
+    } else if (c->dtype() == infinilm::runtime::DataType::kFloat32) {
+        runtime.memcpyD2H(out.data(), c->data(), n * sizeof(float));
+        runtime.syncStream();
+    }
+    std::ofstream ofs(std::string(dir) + "/lm_" + tag + ".bin", std::ios::binary);
+    ofs.write(reinterpret_cast<const char *>(out.data()), n * sizeof(float));
+}
+} // namespace
+
 namespace infinilm::models::gemma4 {
 
 Gemma4TextMLP::Gemma4TextMLP(
@@ -259,6 +288,74 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
     }
 
     // 4. Final RMSNorm
+    return norm_->forward(runtime, hidden_states);
+}
+
+
+infinilm::runtime::Tensor Gemma4TextModel::embed_tokens_raw(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &input_ids) const {
+    return embed_tokens_->forward(runtime, input_ids);
+}
+
+infinilm::runtime::Tensor Gemma4TextModel::embed_tokens_scaled(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &input_ids) const {
+    auto hidden_states = embed_tokens_->forward(runtime, input_ids);
+    return ops::op_mul(runtime, hidden_states, embed_scale_);
+}
+
+infinilm::runtime::Tensor Gemma4TextModel::compute_per_layer_inputs(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &llm_input_ids,
+    const infinilm::runtime::Tensor &llm_inputs_embeds) const {
+    if (cfg_.hidden_size_per_layer_input == 0) {
+        return {};
+    }
+    const auto hs_shape = llm_inputs_embeds->shape();
+    const size_t batch_size = hs_shape[0];
+    const size_t seq_len = hs_shape[1];
+
+    auto ple_tok = embed_tokens_per_layer_->forward(runtime, llm_input_ids);
+    ple_tok = ops::op_mul(runtime, ple_tok, ple_embed_scale_);
+    ple_tok = ple_tok->view({batch_size, seq_len, cfg_.num_hidden_layers, cfg_.hidden_size_per_layer_input});
+
+    auto hs_mut = llm_inputs_embeds;
+    auto ple_proj = per_layer_model_projection_->forward(runtime, hs_mut);
+    ple_proj = ops::op_mul(runtime, ple_proj, ple_proj_scale_);
+    // MetaX RmsNorm supports 2D/3D tensors only: flatten batch*seq to 3D then restore.
+    ple_proj = ple_proj->view({batch_size * seq_len, cfg_.num_hidden_layers, cfg_.hidden_size_per_layer_input});
+    ple_proj = per_layer_projection_norm_->forward(runtime, ple_proj);
+    ple_proj = ple_proj->view({batch_size, seq_len, cfg_.num_hidden_layers, cfg_.hidden_size_per_layer_input});
+
+    return ops::op_mul(runtime, ops::op_add(runtime, ple_proj, ple_tok), ple_combine_scale_);
+}
+
+infinilm::runtime::Tensor Gemma4TextModel::forward_from_embeddings(
+    const infinilm::InfinilmModel::Input &input,
+    const infinilm::runtime::Tensor &inputs_embeds,
+    const infinilm::runtime::Tensor &per_layer_inputs,
+    infinilm::global_state::ForwardContext &forward_context) const {
+    auto &runtime = forward_context.require_runtime();
+    if (!input.position_ids.has_value()) {
+        throw std::invalid_argument("Gemma4TextModel::forward_from_embeddings requires position_ids");
+    }
+    const auto &positions = input.position_ids.value();
+    auto hidden_states = inputs_embeds;
+    const auto hs_shape = hidden_states->shape();
+    const size_t batch_size = hs_shape[0];
+    const size_t seq_len = hs_shape[1];
+
+    SharedKVMap shared_kv;
+    for (size_t i = 0; i < layers_.size(); ++i) {
+        infinilm::runtime::Tensor layer_ple;
+        if (cfg_.hidden_size_per_layer_input > 0) {
+            layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view(
+                {batch_size, seq_len, cfg_.hidden_size_per_layer_input});
+        }
+        hidden_states = layers_[i]->forward(positions, hidden_states, layer_ple, forward_context, shared_kv);
+        if (i == 0) { dump_text_tensor_f32(runtime, "dec_layer0_out", hidden_states); }
+    }
     return norm_->forward(runtime, hidden_states);
 }
 

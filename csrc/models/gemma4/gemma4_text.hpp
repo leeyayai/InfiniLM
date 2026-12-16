@@ -81,6 +81,25 @@ public:
         const infinilm::InfinilmModel::Input &input,
         infinilm::global_state::ForwardContext &forward_context) const;
 
+    infinilm::runtime::Tensor embed_tokens_raw(
+        infinilm::runtime::Runtime &runtime,
+        const infinilm::runtime::Tensor &input_ids) const;
+
+    infinilm::runtime::Tensor embed_tokens_scaled(
+        infinilm::runtime::Runtime &runtime,
+        const infinilm::runtime::Tensor &input_ids) const;
+
+    infinilm::runtime::Tensor compute_per_layer_inputs(
+        infinilm::runtime::Runtime &runtime,
+        const infinilm::runtime::Tensor &llm_input_ids,
+        const infinilm::runtime::Tensor &llm_inputs_embeds) const;
+
+    infinilm::runtime::Tensor forward_from_embeddings(
+        const infinilm::InfinilmModel::Input &input,
+        const infinilm::runtime::Tensor &inputs_embeds,
+        const infinilm::runtime::Tensor &per_layer_inputs,
+        infinilm::global_state::ForwardContext &forward_context) const;
+
 private:
     Gemma4TextParsedConfig cfg_;
     std::shared_ptr<infinilm::layers::Embedding> embed_tokens_;

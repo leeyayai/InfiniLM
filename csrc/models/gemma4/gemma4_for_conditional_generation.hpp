@@ -5,6 +5,7 @@
 #include "../infinilm_model.hpp"
 #include "gemma4_config.hpp"
 #include "gemma4_text.hpp"
+#include "gemma4_vision.hpp"
 
 #include <memory>
 
@@ -24,7 +25,10 @@ public:
         infinilm::global_state::ForwardContext &forward_context) const;
 
 private:
+    Gemma4TextParsedConfig cfg_;
     std::shared_ptr<Gemma4TextModel> language_model_;
+    std::shared_ptr<Gemma4VisionModel> vision_tower_;
+    std::shared_ptr<Gemma4MultimodalEmbedder> embed_vision_;
 };
 
 class Gemma4ForConditionalGeneration : public infinilm::InfinilmModel {

@@ -8,6 +8,8 @@
 
 #include <sstream>
 #include <stdexcept>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 inline std::string gemma4_shape_str(const infinilm::runtime::Tensor &t) {
     if (!t) {
@@ -133,6 +135,76 @@ inline infinilm::runtime::Tensor op_logit_softcap(
         runtime, infini::ops::Sigmoid::DefaultConfig(runtime.device().type()), scaled, sig);
     auto twice = op_mul(runtime, sig, two_times_cap);
     return op_add(runtime, twice, neg_cap, 1.0);
+}
+
+
+inline infinilm::runtime::Tensor op_relu(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &x) {
+    auto out = infinilm::runtime::Tensor::empty(runtime, x->shape(), x->dtype());
+    infinilm::execution::submit<infini::ops::Relu>(
+        runtime, infini::ops::Relu::DefaultConfig(runtime.device().type()), x, out);
+    return out;
+}
+
+// Pure-GPU clamp using native Add + ReLU:
+//   max(x, lo) = relu(x - lo) + lo
+//   min(y, hi) = y - relu(y - hi)
+inline infinilm::runtime::Tensor op_clamp(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &x,
+    const infinilm::runtime::Tensor &lo_1d,
+    const infinilm::runtime::Tensor &hi_1d) {
+    if (!lo_1d && !hi_1d) {
+        return x;
+    }
+    auto out = infinilm::runtime::Tensor::empty(runtime, x->shape(), x->dtype());
+    const std::optional<infinilm::runtime::Tensor> min_opt =
+        lo_1d ? std::optional<infinilm::runtime::Tensor>{lo_1d} : std::nullopt;
+    const std::optional<infinilm::runtime::Tensor> max_opt =
+        hi_1d ? std::optional<infinilm::runtime::Tensor>{hi_1d} : std::nullopt;
+    infinilm::execution::submit<infini::ops::Clamp>(
+        runtime, infini::ops::Clamp::DefaultConfig(runtime.device().type()),
+        x, min_opt, max_opt, out);
+    return out;
+}
+
+// Reads a single scalar weight tensor (1 element, 0-D or 1-D) to host float
+// for control-plane finiteness checks (e.g. ClippableLinear bounds).
+inline float read_scalar_float(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &t) {
+    if (!t || t->numel() != 1) {
+        throw std::invalid_argument("read_scalar_float requires a 1-element tensor");
+    }
+    const auto cpu = infinilm::runtime::Device(infinilm::runtime::Device::Type::kCpu, 0);
+    const auto copy_bytes = [&](void *dst, size_t nbytes) {
+        if (t->device() == cpu) {
+            std::memcpy(dst, t->data(), nbytes);
+        } else {
+            runtime.memcpyD2H(dst, t->data(), nbytes);
+            runtime.syncStream();
+        }
+    };
+    if (t->dtype() == infinilm::runtime::DataType::kFloat32) {
+        float val = 0.0f;
+        copy_bytes(&val, sizeof(float));
+        return val;
+    }
+    if (t->dtype() == infinilm::runtime::DataType::kBFloat16) {
+        uint16_t bits = 0;
+        copy_bytes(&bits, sizeof(uint16_t));
+        uint32_t u32 = static_cast<uint32_t>(bits) << 16;
+        float val = 0.0f;
+        std::memcpy(&val, &u32, sizeof(float));
+        return val;
+    }
+    if (t->dtype() == infinilm::runtime::DataType::kFloat16) {
+        fp16_t raw{};
+        copy_bytes(&raw, sizeof(fp16_t));
+        return ::utils::cast<float, fp16_t>(raw);
+    }
+    throw std::invalid_argument("read_scalar_float unsupported dtype");
 }
 
 } // namespace infinilm::models::gemma4::ops
