@@ -310,7 +310,7 @@ def load_model_state_dict_by_file(
         "backbone.embeddings.weight"
         if remapper is _remap_mamba
         else "model.language_model.embed_tokens.weight"
-        if is_qwen35
+        if is_qwen35 or model_type == "gemma4"
         else "model.embed_tokens.weight"
     )
     # Ernie uses selected native reads through its single group iterator below.
@@ -523,7 +523,7 @@ def load_model_state_dict_by_file(
                     ),
                     float(scale_emb),
                 )
-        if is_pipeline_parallel:
+        if is_pipeline_parallel or model_type == "gemma4":
             model_param = {
                 key: tensor
                 for key, tensor in model_param.items()

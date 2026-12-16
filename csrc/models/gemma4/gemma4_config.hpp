@@ -1,0 +1,83 @@
+#pragma once
+
+#include "../../config/model_config.hpp"
+#include "runtime/dtype.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace infinilm::models::gemma4 {
+
+struct Gemma4RopeParams {
+    std::string rope_type = "default";
+    double rope_theta = 10000.0;
+    double partial_rotary_factor = 1.0;
+    double factor = 1.0;
+};
+
+struct Gemma4TextParsedConfig {
+    size_t vocab_size = 262144;
+    size_t vocab_size_per_layer_input = 262144;
+    size_t hidden_size = 1536;
+    size_t intermediate_size = 6144;
+    size_t num_hidden_layers = 35;
+    size_t num_attention_heads = 8;
+    size_t num_key_value_heads = 1;
+    size_t num_global_key_value_heads = 1;
+    size_t head_dim = 256;
+    size_t global_head_dim = 512;
+    size_t hidden_size_per_layer_input = 0;
+    size_t max_position_embeddings = 131072;
+    int64_t sliding_window = 512;
+    double rms_norm_eps = 1e-6;
+    double final_logit_softcapping = 0.0;
+    bool attention_bias = false;
+    bool attention_k_eq_v = false;
+    bool use_double_wide_mlp = false;
+    bool tie_word_embeddings = true;
+    bool enable_moe_block = false;
+    size_t num_kv_shared_layers = 0;
+
+    std::vector<std::string> layer_types;
+    std::vector<std::string> kv_sharing_modes; // "none", "store", "reuse"
+    std::vector<int> kv_source_layers;         // >=0 for "reuse" layers, -1 otherwise
+
+    Gemma4RopeParams sliding_rope;
+    Gemma4RopeParams full_rope;
+
+    infinilm::runtime::DataType dtype = infinilm::runtime::DataType::kBFloat16;
+
+    bool is_sliding(size_t layer_idx) const {
+        return layer_types.at(layer_idx) == "sliding_attention";
+    }
+    size_t layer_head_dim(size_t layer_idx) const {
+        return is_sliding(layer_idx) ? head_dim : global_head_dim;
+    }
+    size_t layer_num_kv_heads(size_t layer_idx) const {
+        if (!is_sliding(layer_idx) && attention_k_eq_v) {
+            return num_global_key_value_heads;
+        }
+        return num_key_value_heads;
+    }
+    bool layer_use_k_eq_v(size_t layer_idx) const {
+        return attention_k_eq_v && !is_sliding(layer_idx);
+    }
+    size_t layer_intermediate_size(size_t layer_idx) const {
+        const bool is_shared = kv_sharing_modes.at(layer_idx) == "reuse";
+        return (use_double_wide_mlp && is_shared) ? (intermediate_size * 2) : intermediate_size;
+    }
+};
+
+Gemma4TextParsedConfig parse_gemma4_text_config(
+    const std::shared_ptr<infinilm::config::ModelConfig> &config);
+
+std::shared_ptr<infinilm::config::ModelConfig> create_gemma4_text_model_config(
+    std::shared_ptr<infinilm::config::ModelConfig> model_config);
+
+std::shared_ptr<infinilm::config::ModelConfig> create_gemma4_model_config(
+    std::shared_ptr<infinilm::config::ModelConfig> model_config);
+
+} // namespace infinilm::models::gemma4
