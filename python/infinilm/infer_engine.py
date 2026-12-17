@@ -334,6 +334,8 @@ class InferEngine(_infinilm.InferEngine):
         image_bound=None,
         tgt_sizes=None,
         image_grid_thw=None,
+        input_features=None,
+        input_features_mask=None,
         image_req_ids=None,
         visual_token_ranges=None,
         target_hidden_states=None,
@@ -375,6 +377,8 @@ class InferEngine(_infinilm.InferEngine):
         image_bound = convert_tensor_list(image_bound)
         tgt_sizes = convert_tensor_list(tgt_sizes)
         image_grid_thw = convert_tensor_list(image_grid_thw)
+        input_features = convert_tensor_list(input_features)
+        input_features_mask = convert_tensor_list(input_features_mask)
 
         temperature = 1.0 if temperature is None else temperature
         top_k = 1 if top_k is None else top_k
@@ -395,6 +399,8 @@ class InferEngine(_infinilm.InferEngine):
             image_bound=image_bound,
             tgt_sizes=tgt_sizes,
             image_grid_thw=image_grid_thw,
+            input_features=input_features,
+            input_features_mask=input_features_mask,
             image_req_ids=image_req_ids,
             visual_token_ranges=visual_token_ranges,
             target_hidden_states=target_hidden_states,
@@ -424,6 +430,8 @@ class InferEngine(_infinilm.InferEngine):
         image_bound=None,
         tgt_sizes=None,
         image_grid_thw=None,
+        input_features=None,
+        input_features_mask=None,
         image_req_ids=None,
         visual_token_ranges=None,
         target_hidden_states=None,
@@ -480,6 +488,8 @@ class InferEngine(_infinilm.InferEngine):
             image_bound = convert_tensor_list(image_bound)
             tgt_sizes = convert_tensor_list(tgt_sizes)
             image_grid_thw = convert_tensor_list(image_grid_thw)
+            input_features = convert_tensor_list(input_features)
+            input_features_mask = convert_tensor_list(input_features_mask)
 
             return infinicore.Tensor(
                 super()
@@ -499,6 +509,8 @@ class InferEngine(_infinilm.InferEngine):
                         image_bound=image_bound,
                         tgt_sizes=tgt_sizes,
                         image_grid_thw=image_grid_thw,
+                        input_features=input_features,
+                        input_features_mask=input_features_mask,
                         image_req_ids=image_req_ids,
                         visual_token_ranges=visual_token_ranges,
                         target_hidden_states=target_hidden_states,
@@ -582,6 +594,8 @@ class InferEngine(_infinilm.InferEngine):
         image_bound=None,
         tgt_sizes=None,
         image_grid_thw=None,
+        input_features=None,
+        input_features_mask=None,
         image_req_ids=None,
         prompt_position_ids=None,
         position_id_delta=0,
@@ -782,6 +796,8 @@ class InferEngine(_infinilm.InferEngine):
             output_id = self(
                 input_ids=input_ids,
                 pixel_values=pixel_values if iter == 0 else None,
+                input_features=input_features if iter == 0 else None,
+                input_features_mask=input_features_mask if iter == 0 else None,
                 position_ids=position_ids,
                 past_kv_lengths=past_kv_lengths,
                 total_kv_lengths=total_kv_lengths,

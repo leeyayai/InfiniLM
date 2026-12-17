@@ -169,6 +169,44 @@ Gemma4VisionParsedConfig parse_gemma4_vision_config(
     return cfg;
 }
 
+
+Gemma4AudioParsedConfig parse_gemma4_audio_config(
+    const std::shared_ptr<infinilm::config::ModelConfig> &config) {
+    Gemma4AudioParsedConfig cfg;
+    if (!config) {
+        return cfg;
+    }
+    const auto &root = config->get_config_json();
+    if (!root.contains("audio_config") || !root.at("audio_config").is_object()) {
+        return cfg;
+    }
+    const auto &ac = root.at("audio_config");
+    cfg.enabled = true;
+    cfg.hidden_size = get_or_null<size_t>(ac, "hidden_size", 1024);
+    cfg.num_hidden_layers = get_or_null<size_t>(ac, "num_hidden_layers", 12);
+    cfg.num_attention_heads = get_or_null<size_t>(ac, "num_attention_heads", 8);
+    cfg.output_proj_dims = get_or_null<size_t>(ac, "output_proj_dims", 1536);
+    if (ac.contains("subsampling_conv_channels") && ac.at("subsampling_conv_channels").is_array()
+        && ac.at("subsampling_conv_channels").size() >= 2) {
+        cfg.subsampling_conv_channels = {
+            ac.at("subsampling_conv_channels")[0].get<size_t>(),
+            ac.at("subsampling_conv_channels")[1].get<size_t>()
+        };
+    }
+    cfg.conv_kernel_size = get_or_null<size_t>(ac, "conv_kernel_size", 5);
+    cfg.attention_chunk_size = get_or_null<size_t>(ac, "attention_chunk_size", 12);
+    cfg.attention_context_left = get_or_null<size_t>(ac, "attention_context_left", 13);
+    cfg.attention_context_right = get_or_null<size_t>(ac, "attention_context_right", 0);
+    cfg.attention_logit_cap = get_or_null<double>(ac, "attention_logit_cap", 50.0);
+    cfg.attention_invalid_logits_value = get_or_null<double>(ac, "attention_invalid_logits_value", -1e9);
+    cfg.residual_weight = get_or_null<double>(ac, "residual_weight", 0.5);
+    cfg.gradient_clipping = get_or_null<double>(ac, "gradient_clipping", 1e10);
+    cfg.rms_norm_eps = get_or_null<double>(ac, "rms_norm_eps", 1e-6);
+    cfg.use_clipped_linears = get_or_null<bool>(ac, "use_clipped_linears", true);
+    cfg.dtype = config->get_dtype();
+    return cfg;
+}
+
 std::shared_ptr<infinilm::config::ModelConfig> create_gemma4_text_model_config(
     std::shared_ptr<infinilm::config::ModelConfig> model_config) {
     if (!model_config || model_config->get<std::string>("model_type") != "gemma4_text") {

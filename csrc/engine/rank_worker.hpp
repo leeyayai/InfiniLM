@@ -78,6 +78,10 @@ public:
         std::optional<std::vector<size_t>> image_req_ids;
         /// Flattened [start, end) visual token ranges in the packed language sequence.
         std::optional<std::vector<size_t>> visual_token_ranges;
+        /// Audio features for multimodal models.
+        std::optional<std::vector<infinilm::runtime::Tensor>> input_features;
+        /// Audio feature valid masks.
+        std::optional<std::vector<infinilm::runtime::Tensor>> input_features_mask;
         /// Target model hidden states for draft/MTP models.
         std::optional<infinilm::runtime::Tensor> target_hidden_states;
         /// Sample logits at every packed input position instead of one token per request.

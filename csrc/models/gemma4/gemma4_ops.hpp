@@ -207,4 +207,135 @@ inline float read_scalar_float(
     throw std::invalid_argument("read_scalar_float unsupported dtype");
 }
 
+
+inline infinilm::runtime::Tensor op_cat(
+    infinilm::runtime::Runtime &runtime,
+    const std::vector<infinilm::runtime::Tensor> &tensors,
+    int64_t dim) {
+    if (tensors.empty()) {
+        throw std::invalid_argument("op_cat requires non-empty tensor list");
+    }
+    auto out_shape = tensors[0]->shape();
+    const size_t d = dim < 0 ? static_cast<size_t>(static_cast<int64_t>(out_shape.size()) + dim) : static_cast<size_t>(dim);
+    size_t sum_d = 0;
+    std::vector<infinilm::runtime::Tensor> contig;
+    contig.reserve(tensors.size());
+    for (const auto &t : tensors) {
+        auto c = t->is_contiguous() ? t : t->contiguous(runtime);
+        sum_d += c->size(d);
+        contig.push_back(std::move(c));
+    }
+    out_shape[d] = sum_d;
+    auto out = infinilm::runtime::Tensor::empty(runtime, out_shape, tensors[0]->dtype());
+    infinilm::execution::submit<infini::ops::Cat>(
+        runtime, infini::ops::Cat::DefaultConfig(runtime.device().type()), contig, dim, out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_silu(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &x) {
+    auto x_c = x->is_contiguous() ? x : x->contiguous(runtime);
+    auto out = infinilm::runtime::Tensor::empty(runtime, x_c->shape(), x_c->dtype());
+    infinilm::execution::submit<infini::ops::Silu>(
+        runtime, infini::ops::Silu::DefaultConfig(runtime.device().type()), x_c, out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_sigmoid(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &x) {
+    auto x_c = x->is_contiguous() ? x : x->contiguous(runtime);
+    auto out = infinilm::runtime::Tensor::empty(runtime, x_c->shape(), x_c->dtype());
+    infinilm::execution::submit<infini::ops::Sigmoid>(
+        runtime, infini::ops::Sigmoid::DefaultConfig(runtime.device().type()), x_c, out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_zeros(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Shape &shape,
+    infinilm::runtime::DataType dtype) {
+    auto out = infinilm::runtime::Tensor::empty(runtime, shape, dtype);
+    infinilm::execution::submit<infini::ops::Fill>(
+        runtime, infini::ops::Fill::DefaultConfig(runtime.device().type()), out, 0.0, out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_clamp_scalar(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &x,
+    double lo,
+    double hi) {
+    auto x_c = x->is_contiguous() ? x : x->contiguous(runtime);
+    auto out = infinilm::runtime::Tensor::empty(runtime, x_c->shape(), x_c->dtype());
+    infinilm::execution::submit<infini::ops::Clamp>(
+        runtime, infini::ops::Clamp::DefaultConfig(runtime.device().type()),
+        x_c, std::optional<double>(lo), std::optional<double>(hi), out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_layer_norm_no_bias(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &x,
+    const infinilm::runtime::Tensor &weight,
+    float eps) {
+    auto x_c = x->is_contiguous() ? x : x->contiguous(runtime);
+    auto out = infinilm::runtime::Tensor::empty(runtime, x_c->shape(), x_c->dtype());
+    infinilm::execution::submit<infini::ops::LayerNorm>(
+        runtime, infini::ops::LayerNorm::DefaultConfig(runtime.device().type()),
+        x_c, weight, std::optional<infinilm::runtime::Tensor>(std::nullopt), eps, out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_conv2d(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &input,
+    const infinilm::runtime::Tensor &weight,
+    const std::vector<int64_t> &stride,
+    const std::vector<int64_t> &padding,
+    const std::vector<int64_t> &dilation,
+    int64_t groups) {
+    auto in_c = input->is_contiguous() ? input : input->contiguous(runtime);
+    const size_t N = in_c->size(0);
+    const size_t H_in = in_c->size(2);
+    const size_t W_in = in_c->size(3);
+    const size_t C_out = weight->size(0);
+    const size_t kH = weight->size(2);
+    const size_t kW = weight->size(3);
+    const size_t H_out = (H_in + 2 * static_cast<size_t>(padding[0]) - static_cast<size_t>(dilation[0]) * (kH - 1) - 1)
+                         / static_cast<size_t>(stride[0]) + 1;
+    const size_t W_out = (W_in + 2 * static_cast<size_t>(padding[1]) - static_cast<size_t>(dilation[1]) * (kW - 1) - 1)
+                         / static_cast<size_t>(stride[1]) + 1;
+    auto out = infinilm::runtime::Tensor::empty(runtime, {N, C_out, H_out, W_out}, in_c->dtype());
+    infinilm::execution::submit<infini::ops::Conv2d>(
+        runtime, infini::ops::Conv2d::DefaultConfig(runtime.device().type()),
+        in_c, weight, std::optional<infinilm::runtime::Tensor>(std::nullopt),
+        stride, padding, dilation, groups, out);
+    return out;
+}
+
+inline infinilm::runtime::Tensor op_conv1d(
+    infinilm::runtime::Runtime &runtime,
+    const infinilm::runtime::Tensor &input,
+    const infinilm::runtime::Tensor &weight,
+    const std::vector<int64_t> &stride,
+    const std::vector<int64_t> &padding,
+    const std::vector<int64_t> &dilation,
+    int64_t groups) {
+    auto in_c = input->is_contiguous() ? input : input->contiguous(runtime);
+    const size_t N = in_c->size(0);
+    const size_t L_in = in_c->size(2);
+    const size_t C_out = weight->size(0);
+    const size_t kL = weight->size(2);
+    const size_t L_out = (L_in + 2 * static_cast<size_t>(padding[0]) - static_cast<size_t>(dilation[0]) * (kL - 1) - 1)
+                         / static_cast<size_t>(stride[0]) + 1;
+    auto out = infinilm::runtime::Tensor::empty(runtime, {N, C_out, L_out}, in_c->dtype());
+    infinilm::execution::submit<infini::ops::Conv1d>(
+        runtime, infini::ops::Conv1d::DefaultConfig(runtime.device().type()),
+        in_c, weight, std::optional<infinilm::runtime::Tensor>(std::nullopt),
+        stride, padding, dilation, groups, out);
+    return out;
+}
+
 } // namespace infinilm::models::gemma4::ops

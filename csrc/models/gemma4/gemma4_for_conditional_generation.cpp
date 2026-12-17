@@ -60,25 +60,42 @@ Gemma4Model::Gemma4Model(
             std::make_shared<Gemma4MultimodalEmbedder>(
                 runtime, vision_cfg.hidden_size, cfg.hidden_size, vision_cfg.rms_norm_eps, vision_cfg.dtype));
     }
+    const auto audio_cfg = parse_gemma4_audio_config(model_config);
+    if (audio_cfg.enabled) {
+        audio_tower_ = this->bind_child(
+            "audio_tower",
+            std::make_shared<Gemma4AudioModel>(runtime, audio_cfg));
+        embed_audio_ = this->bind_child(
+            "embed_audio",
+            std::make_shared<Gemma4MultimodalEmbedder>(
+                runtime, audio_cfg.output_proj_dims, cfg.hidden_size, audio_cfg.rms_norm_eps, audio_cfg.dtype));
+    }
 }
 
 infinilm::runtime::Tensor Gemma4Model::forward(
     const infinilm::InfinilmModel::Input &input,
     infinilm::global_state::ForwardContext &forward_context) const {
     const bool has_images = input.pixel_values.has_value() && !input.pixel_values->empty();
-    if (!has_images) {
+    const bool has_audio = input.input_features.has_value() && !input.input_features->empty();
+    if (!has_images && !has_audio) {
         return language_model_->forward(input, forward_context);
-    }
-
-    if (!vision_tower_ || !embed_vision_) {
-        throw std::runtime_error("Gemma4Model received pixel_values but vision_tower is not configured");
     }
     if (!input.input_ids.has_value()) {
         throw std::invalid_argument("Gemma4Model::forward requires input_ids");
     }
-    if (!input.tgt_sizes.has_value() || input.tgt_sizes->size() != input.pixel_values->size()) {
-        throw std::invalid_argument(
-            "Gemma4Model::forward requires tgt_sizes (image_position_ids) matching pixel_values count");
+    if (has_images) {
+        if (!vision_tower_ || !embed_vision_) {
+            throw std::runtime_error("Gemma4Model received pixel_values but vision_tower is not configured");
+        }
+        if (!input.tgt_sizes.has_value() || input.tgt_sizes->size() != input.pixel_values->size()) {
+            throw std::invalid_argument(
+                "Gemma4Model::forward requires tgt_sizes (image_position_ids) matching pixel_values count");
+        }
+    }
+    if (has_audio) {
+        if (!audio_tower_ || !embed_audio_) {
+            throw std::runtime_error("Gemma4Model received input_features but audio_tower is not configured");
+        }
     }
 
     auto &runtime = forward_context.require_runtime();
@@ -101,8 +118,10 @@ infinilm::runtime::Tensor Gemma4Model::forward(
 
     std::vector<int64_t> llm_ids_host = ids_host;
     std::vector<std::pair<size_t, size_t>> image_spans;
+    std::vector<std::pair<size_t, size_t>> audio_spans;
     std::vector<std::pair<size_t, size_t>> mm_spans;
     size_t total_image_slots = 0;
+    size_t total_audio_slots = 0;
 
     auto is_mm_token = [&](int64_t id) {
         return id == cfg_.image_token_id || id == cfg_.video_token_id || id == cfg_.audio_token_id;
@@ -132,6 +151,18 @@ infinilm::runtime::Tensor Gemma4Model::forward(
             ++i;
         }
     }
+    for (size_t i = 0; i < seq_len;) {
+        if (ids_host[i] == cfg_.audio_token_id) {
+            const size_t start = i;
+            while (i < seq_len && ids_host[i] == cfg_.audio_token_id) {
+                ++i;
+            }
+            audio_spans.emplace_back(start, i);
+            total_audio_slots += (i - start);
+        } else {
+            ++i;
+        }
+    }
 
     // Upload llm_input_ids (with multimodal tokens replaced by pad_token_id).
     auto llm_ids_dev = infinilm::runtime::Tensor::empty(runtime, {1, seq_len}, infinilm::runtime::DataType::kInt64);
@@ -143,39 +174,84 @@ infinilm::runtime::Tensor Gemma4Model::forward(
     // 1. Text token embeddings (scaled by sqrt(hidden_size)).
     auto inputs_embeds = language_model_->embed_tokens_scaled(runtime, llm_ids_dev);
 
-    // 2. Encode each image via vision_tower + embed_vision and scatter on GPU.
-    std::vector<infinilm::runtime::Tensor> image_feats;
-    image_feats.reserve(input.pixel_values->size());
-    size_t total_feat_tokens = 0;
-    for (size_t idx = 0; idx < input.pixel_values->size(); ++idx) {
-        auto vis = vision_tower_->forward(runtime, (*input.pixel_values)[idx], (*input.tgt_sizes)[idx]);
-        auto proj = embed_vision_->forward(runtime, vis); // [M_i, text_hidden_size]
-        total_feat_tokens += proj->size(0);
-        image_feats.push_back(std::move(proj));
-    }
-
-    if (total_feat_tokens != total_image_slots) {
-        throw std::invalid_argument(
-            "Gemma4Model: image feature token count (" + std::to_string(total_feat_tokens)
-            + ") does not match image_token_id slots (" + std::to_string(total_image_slots) + ")");
-    }
-
     auto embeds_2d = inputs_embeds->squeeze(0); // [seq_len, H]
-    size_t feat_idx = 0;
-    size_t feat_off = 0;
-    for (const auto &[start, end] : image_spans) {
-        size_t pos = start;
-        while (pos < end) {
-            const size_t avail = image_feats[feat_idx]->size(0) - feat_off;
-            const size_t need = end - pos;
-            const size_t take = std::min(avail, need);
-            auto src_slice = image_feats[feat_idx]->narrow({{0, feat_off, take}});
-            embeds_2d->narrow({{0, pos, take}})->copy_from(runtime, src_slice);
-            pos += take;
-            feat_off += take;
-            if (feat_off == image_feats[feat_idx]->size(0)) {
-                ++feat_idx;
-                feat_off = 0;
+
+    // 2a. Encode each image via vision_tower + embed_vision and scatter on GPU.
+    if (has_images) {
+        std::vector<infinilm::runtime::Tensor> image_feats;
+        image_feats.reserve(input.pixel_values->size());
+        size_t total_feat_tokens = 0;
+        for (size_t idx = 0; idx < input.pixel_values->size(); ++idx) {
+            auto vis = vision_tower_->forward(runtime, (*input.pixel_values)[idx], (*input.tgt_sizes)[idx]);
+            auto proj = embed_vision_->forward(runtime, vis); // [M_i, text_hidden_size]
+            total_feat_tokens += proj->size(0);
+            image_feats.push_back(std::move(proj));
+        }
+
+        if (total_feat_tokens != total_image_slots) {
+            throw std::invalid_argument(
+                "Gemma4Model: image feature token count (" + std::to_string(total_feat_tokens)
+                + ") does not match image_token_id slots (" + std::to_string(total_image_slots) + ")");
+        }
+
+        size_t feat_idx = 0;
+        size_t feat_off = 0;
+        for (const auto &[start, end] : image_spans) {
+            size_t pos = start;
+            while (pos < end) {
+                const size_t avail = image_feats[feat_idx]->size(0) - feat_off;
+                const size_t need = end - pos;
+                const size_t take = std::min(avail, need);
+                auto src_slice = image_feats[feat_idx]->narrow({{0, feat_off, take}});
+                embeds_2d->narrow({{0, pos, take}})->copy_from(runtime, src_slice);
+                pos += take;
+                feat_off += take;
+                if (feat_off == image_feats[feat_idx]->size(0)) {
+                    ++feat_idx;
+                    feat_off = 0;
+                }
+            }
+        }
+    }
+
+    // 2b. Encode each audio clip via audio_tower + embed_audio and scatter on GPU.
+    if (has_audio) {
+        std::vector<infinilm::runtime::Tensor> audio_feats;
+        audio_feats.reserve(input.input_features->size());
+        size_t total_audio_feat_tokens = 0;
+        for (size_t idx = 0; idx < input.input_features->size(); ++idx) {
+            infinilm::runtime::Tensor mask_i;
+            if (input.input_features_mask.has_value() && idx < input.input_features_mask->size()) {
+                mask_i = (*input.input_features_mask)[idx];
+            }
+            auto aud = audio_tower_->forward(runtime, (*input.input_features)[idx], mask_i);
+            auto proj = embed_audio_->forward(runtime, aud); // [A_i, text_hidden_size]
+            total_audio_feat_tokens += proj->size(0);
+            audio_feats.push_back(std::move(proj));
+        }
+
+        if (total_audio_feat_tokens != total_audio_slots) {
+            throw std::invalid_argument(
+                "Gemma4Model: audio feature token count (" + std::to_string(total_audio_feat_tokens)
+                + ") does not match audio_token_id slots (" + std::to_string(total_audio_slots) + ")");
+        }
+
+        size_t feat_idx = 0;
+        size_t feat_off = 0;
+        for (const auto &[start, end] : audio_spans) {
+            size_t pos = start;
+            while (pos < end) {
+                const size_t avail = audio_feats[feat_idx]->size(0) - feat_off;
+                const size_t need = end - pos;
+                const size_t take = std::min(avail, need);
+                auto src_slice = audio_feats[feat_idx]->narrow({{0, feat_off, take}});
+                embeds_2d->narrow({{0, pos, take}})->copy_from(runtime, src_slice);
+                pos += take;
+                feat_off += take;
+                if (feat_off == audio_feats[feat_idx]->size(0)) {
+                    ++feat_idx;
+                    feat_off = 0;
+                }
             }
         }
     }

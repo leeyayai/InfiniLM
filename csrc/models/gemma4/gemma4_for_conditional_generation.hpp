@@ -6,6 +6,7 @@
 #include "gemma4_config.hpp"
 #include "gemma4_text.hpp"
 #include "gemma4_vision.hpp"
+#include "gemma4_audio.hpp"
 
 #include <memory>
 
@@ -29,6 +30,8 @@ private:
     std::shared_ptr<Gemma4TextModel> language_model_;
     std::shared_ptr<Gemma4VisionModel> vision_tower_;
     std::shared_ptr<Gemma4MultimodalEmbedder> embed_vision_;
+    std::shared_ptr<Gemma4AudioModel> audio_tower_;
+    std::shared_ptr<Gemma4MultimodalEmbedder> embed_audio_;
 };
 
 class Gemma4ForConditionalGeneration : public infinilm::InfinilmModel {
