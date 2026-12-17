@@ -46,7 +46,8 @@ public:
         const infinilm::runtime::Tensor &positions,
         const infinilm::runtime::Tensor &hidden_states,
         infinilm::global_state::ForwardContext &forward_context,
-        SharedKVMap &shared_kv) const;
+        SharedKVMap &shared_kv,
+        const infinilm::runtime::Tensor &sliding_vision_mask = {}) const;
 
     size_t layer_idx() const { return layer_idx_; }
     size_t head_dim() const { return head_dim_; }
@@ -59,7 +60,8 @@ private:
         const infinilm::runtime::Tensor &q_rope,
         const infinilm::runtime::Tensor &k_rope,
         const infinilm::runtime::Tensor &v_normed,
-        infinilm::global_state::ForwardContext &forward_context) const;
+        infinilm::global_state::ForwardContext &forward_context,
+        const infinilm::runtime::Tensor &sliding_vision_mask = {}) const;
 
     size_t layer_idx_;
     size_t hidden_size_;

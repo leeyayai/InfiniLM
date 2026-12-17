@@ -39,6 +39,9 @@ struct Gemma4TextParsedConfig {
     bool use_double_wide_mlp = false;
     bool tie_word_embeddings = true;
     bool enable_moe_block = false;
+    size_t num_experts = 0;
+    size_t top_k_experts = 0;
+    size_t moe_intermediate_size = 0;
     size_t num_kv_shared_layers = 0;
     int64_t pad_token_id = 0;
     int64_t image_token_id = 258880;

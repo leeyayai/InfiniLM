@@ -8,6 +8,7 @@
 #include "../../weights/weights.hpp"
 #include "gemma4_attention.hpp"
 #include "gemma4_config.hpp"
+#include "gemma4_moe.hpp"
 
 #include <memory>
 #include <vector>
@@ -49,7 +50,8 @@ public:
         const infinilm::runtime::Tensor &hidden_states,
         const infinilm::runtime::Tensor &per_layer_input,
         infinilm::global_state::ForwardContext &forward_context,
-        SharedKVMap &shared_kv) const;
+        SharedKVMap &shared_kv,
+        const infinilm::runtime::Tensor &sliding_vision_mask = {}) const;
 
 private:
     size_t hidden_size_per_layer_input_;
@@ -64,6 +66,14 @@ private:
     std::shared_ptr<infinilm::layers::linear::ReplicatedLinear> per_layer_input_gate_;
     std::shared_ptr<infinilm::layers::linear::ReplicatedLinear> per_layer_projection_;
     std::shared_ptr<infinilm::layers::RMSNorm> post_per_layer_input_norm_;
+
+    // Optional MoE branch (26B-A4B)
+    bool enable_moe_block_ = false;
+    std::shared_ptr<Gemma4TextRouter> router_;
+    std::shared_ptr<Gemma4TextExperts> experts_;
+    std::shared_ptr<infinilm::layers::RMSNorm> post_feedforward_layernorm_1_;
+    std::shared_ptr<infinilm::layers::RMSNorm> pre_feedforward_layernorm_2_;
+    std::shared_ptr<infinilm::layers::RMSNorm> post_feedforward_layernorm_2_;
 
     infinilm::weights::Weight layer_scalar_;
 };
@@ -98,7 +108,8 @@ public:
         const infinilm::InfinilmModel::Input &input,
         const infinilm::runtime::Tensor &inputs_embeds,
         const infinilm::runtime::Tensor &per_layer_inputs,
-        infinilm::global_state::ForwardContext &forward_context) const;
+        infinilm::global_state::ForwardContext &forward_context,
+        const infinilm::runtime::Tensor &sliding_vision_mask = {}) const;
 
 private:
     Gemma4TextParsedConfig cfg_;

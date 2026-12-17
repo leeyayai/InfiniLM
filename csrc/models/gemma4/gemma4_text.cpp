@@ -83,7 +83,8 @@ Gemma4TextDecoderLayer::Gemma4TextDecoderLayer(
     const engine::distributed::RankInfo &rank_info,
     backends::AttentionBackend attention_backend,
     std::shared_ptr<infinilm::layers::RoPE> rotary_emb)
-    : hidden_size_per_layer_input_(cfg.hidden_size_per_layer_input) {
+    : hidden_size_per_layer_input_(cfg.hidden_size_per_layer_input),
+      enable_moe_block_(cfg.enable_moe_block) {
     const auto dtype = cfg.dtype;
 
     input_layernorm_ = this->bind_child(
@@ -120,6 +121,24 @@ Gemma4TextDecoderLayer::Gemma4TextDecoderLayer(
             std::make_shared<infinilm::layers::RMSNorm>(runtime, cfg.hidden_size, cfg.rms_norm_eps, dtype));
     }
 
+    if (enable_moe_block_) {
+        router_ = this->bind_child(
+            "router",
+            std::make_shared<Gemma4TextRouter>(runtime, cfg));
+        experts_ = this->bind_child(
+            "experts",
+            std::make_shared<Gemma4TextExperts>(runtime, cfg));
+        post_feedforward_layernorm_1_ = this->bind_child(
+            "post_feedforward_layernorm_1",
+            std::make_shared<infinilm::layers::RMSNorm>(runtime, cfg.hidden_size, cfg.rms_norm_eps, dtype));
+        pre_feedforward_layernorm_2_ = this->bind_child(
+            "pre_feedforward_layernorm_2",
+            std::make_shared<infinilm::layers::RMSNorm>(runtime, cfg.hidden_size, cfg.rms_norm_eps, dtype));
+        post_feedforward_layernorm_2_ = this->bind_child(
+            "post_feedforward_layernorm_2",
+            std::make_shared<infinilm::layers::RMSNorm>(runtime, cfg.hidden_size, cfg.rms_norm_eps, dtype));
+    }
+
     layer_scalar_ = infinilm::weights::Weight(runtime, {1}, dtype);
     this->bind_weight("layer_scalar", layer_scalar_);
 }
@@ -129,20 +148,35 @@ infinilm::runtime::Tensor Gemma4TextDecoderLayer::forward(
     const infinilm::runtime::Tensor &hidden_states,
     const infinilm::runtime::Tensor &per_layer_input,
     infinilm::global_state::ForwardContext &forward_context,
-    SharedKVMap &shared_kv) const {
+    SharedKVMap &shared_kv,
+    const infinilm::runtime::Tensor &sliding_vision_mask) const {
     auto &runtime = forward_context.require_runtime();
 
     // 1. Attention block
     auto residual = hidden_states;
     auto h = input_layernorm_->forward(runtime, hidden_states);
-    h = self_attn_->forward(positions, h, forward_context, shared_kv);
+    h = self_attn_->forward(positions, h, forward_context, shared_kv, sliding_vision_mask);
     h = post_attention_layernorm_->forward(runtime, h);
     auto out = ops::op_add(runtime, residual, h);
 
-    // 2. Feed-forward block
+    // 2. Feed-forward block (Dense MLP, plus parallel MoE branch when enabled)
     residual = out;
     h = pre_feedforward_layernorm_->forward(runtime, out);
     h = mlp_->forward(runtime, h);
+    if (enable_moe_block_) {
+        auto h1 = post_feedforward_layernorm_1_->forward(runtime, h);
+        const auto res_shape = residual->shape();
+        const size_t hidden_dim = res_shape.back();
+        const size_t total_tokens = residual->numel() / hidden_dim;
+        auto res_flat = (residual->is_contiguous() ? residual : residual->contiguous(runtime))
+                            ->view({total_tokens, hidden_dim});
+        auto [topk_w, topk_i, expert_scale] = router_->forward(runtime, res_flat);
+        auto h2_in = pre_feedforward_layernorm_2_->forward(runtime, res_flat);
+        auto h2 = experts_->forward(runtime, h2_in, topk_i, topk_w, expert_scale);
+        h2 = h2->view(res_shape);
+        h2 = post_feedforward_layernorm_2_->forward(runtime, h2);
+        h = ops::op_add(runtime, h1, h2);
+    }
     h = post_feedforward_layernorm_->forward(runtime, h);
     out = ops::op_add(runtime, residual, h);
 
@@ -335,7 +369,8 @@ infinilm::runtime::Tensor Gemma4TextModel::forward_from_embeddings(
     const infinilm::InfinilmModel::Input &input,
     const infinilm::runtime::Tensor &inputs_embeds,
     const infinilm::runtime::Tensor &per_layer_inputs,
-    infinilm::global_state::ForwardContext &forward_context) const {
+    infinilm::global_state::ForwardContext &forward_context,
+    const infinilm::runtime::Tensor &sliding_vision_mask) const {
     auto &runtime = forward_context.require_runtime();
     if (!input.position_ids.has_value()) {
         throw std::invalid_argument("Gemma4TextModel::forward_from_embeddings requires position_ids");
@@ -353,7 +388,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward_from_embeddings(
             layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view(
                 {batch_size, seq_len, cfg_.hidden_size_per_layer_input});
         }
-        hidden_states = layers_[i]->forward(positions, hidden_states, layer_ple, forward_context, shared_kv);
+        hidden_states = layers_[i]->forward(positions, hidden_states, layer_ple, forward_context, shared_kv, sliding_vision_mask);
         if (i == 0) { dump_text_tensor_f32(runtime, "dec_layer0_out", hidden_states); }
     }
     return norm_->forward(runtime, hidden_states);

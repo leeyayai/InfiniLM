@@ -134,7 +134,8 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_native_(
     const infinilm::runtime::Tensor &q_rope,
     const infinilm::runtime::Tensor &k_rope,
     const infinilm::runtime::Tensor &v_normed,
-    infinilm::global_state::ForwardContext &forward_context) const {
+    infinilm::global_state::ForwardContext &forward_context,
+    const infinilm::runtime::Tensor &sliding_vision_mask) const {
     const auto &meta = forward_context.attn_metadata;
     auto &kv_cache = forward_context.kv_cache_vec.at(layer_idx_);
 
@@ -196,7 +197,11 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_native_(
     // 2. Exact causal (+ sliding window) mask + Softmax on GPU
     auto scores_3d = scores->view({batch_size * num_attention_heads_, seq_len, win_len});
     constexpr auto policy = infinilm::execution::RecordingPolicy::DeviceOnly;
-    if (seq_len > 1) {
+    if (seq_len > 1 && is_sliding_ && sliding_vision_mask) {
+        infinilm::execution::submit<infini::ops::Add>(
+            runtime, policy, infini::ops::Add::DefaultConfig(dev_type),
+            scores_3d, sliding_vision_mask, 1.0, scores_3d);
+    } else if (seq_len > 1) {
         const int64_t rows = static_cast<int64_t>(seq_len);
         const int64_t cols = static_cast<int64_t>(win_len);
         auto mask = infinilm::runtime::Tensor::empty(runtime, {seq_len, win_len}, scores_3d->dtype());
@@ -254,7 +259,8 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward(
     const infinilm::runtime::Tensor &positions,
     const infinilm::runtime::Tensor &hidden_states,
     infinilm::global_state::ForwardContext &forward_context,
-    SharedKVMap &shared_kv) const {
+    SharedKVMap &shared_kv,
+    const infinilm::runtime::Tensor &sliding_vision_mask) const {
     auto &runtime = forward_context.require_runtime();
     auto hidden_mut = hidden_states;
     const auto shape = hidden_states->shape();
@@ -336,7 +342,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward(
     // 3. Attention + output projection
     infinilm::runtime::Tensor attn_out;
     if (is_static) {
-        attn_out = forward_static_native_(runtime, q_reshaped, k_reshaped, v_reshaped, forward_context);
+        attn_out = forward_static_native_(runtime, q_reshaped, k_reshaped, v_reshaped, forward_context, sliding_vision_mask);
     } else {
         attn_out = attn_->forward(q_reshaped, k_reshaped, v_reshaped, forward_context);
     }

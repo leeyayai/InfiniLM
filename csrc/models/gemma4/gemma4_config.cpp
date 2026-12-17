@@ -76,6 +76,9 @@ Gemma4TextParsedConfig parse_gemma4_text_config(
     cfg.tie_word_embeddings = get_or_null<bool>(
         root, "tie_word_embeddings", get_or_null<bool>(text, "tie_word_embeddings", true));
     cfg.enable_moe_block = get_or_null<bool>(text, "enable_moe_block", false);
+    cfg.num_experts = get_or_null<size_t>(text, "num_experts", 0);
+    cfg.top_k_experts = get_or_null<size_t>(text, "top_k_experts", 0);
+    cfg.moe_intermediate_size = get_or_null<size_t>(text, "moe_intermediate_size", 0);
     cfg.num_kv_shared_layers = get_or_null<size_t>(text, "num_kv_shared_layers", 0);
     cfg.pad_token_id = get_or_null<int64_t>(text, "pad_token_id", 0);
     cfg.image_token_id = get_or_null<int64_t>(root, "image_token_id", 258880);

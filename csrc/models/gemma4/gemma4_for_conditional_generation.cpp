@@ -265,7 +265,66 @@ infinilm::runtime::Tensor Gemma4Model::forward(
 
     dump_dec_tensor_f32(runtime, "dec_inputs_embeds", inputs_embeds);
     dump_dec_tensor_f32(runtime, "dec_per_layer_inputs", per_layer_inputs);
-    return language_model_->forward_from_embeddings(input, inputs_embeds, per_layer_inputs, forward_context);
+    // 4. Optional bidirectional vision mask for sliding_attention layers (31B / 26B-A4B):
+    //    HF create_masks_for_vision_model:
+    //      full_attention    -> causal only (no bidirectional)
+    //      sliding_attention -> AND(sliding_window, OR(causal, blockwise))
+    infinilm::runtime::Tensor sliding_vision_mask;
+    if (has_images && cfg_.use_bidirectional_attention == "vision" && seq_len > 1 && !image_spans.empty()) {
+        size_t cache_pos = 0;
+        const auto &meta = forward_context.attn_metadata;
+        if (meta.static_prefill_host) {
+            cache_pos = meta.static_prefill_host->past;
+        }
+        const size_t total_seq_len = cache_pos + seq_len;
+        std::vector<int32_t> block_ids(total_seq_len, -1);
+        for (size_t b = 0; b < image_spans.size(); ++b) {
+            const size_t st = cache_pos + image_spans[b].first;
+            const size_t ed = std::min(total_seq_len, cache_pos + image_spans[b].second);
+            for (size_t p = st; p < ed; ++p) {
+                block_ids[p] = static_cast<int32_t>(b);
+            }
+        }
+        const int64_t win = cfg_.sliding_window;
+        const float neg_inf = -std::numeric_limits<float>::infinity();
+        const size_t mask_elems = seq_len * total_seq_len;
+        auto mask_dev = infinilm::runtime::Tensor::empty(runtime, {seq_len, total_seq_len}, cfg_.dtype);
+        auto fill_mask = [&](auto *buf, auto cast_fn) {
+            for (size_t q = 0; q < seq_len; ++q) {
+                const int64_t q_pos = static_cast<int64_t>(cache_pos + q);
+                const int32_t q_blk = block_ids[static_cast<size_t>(q_pos)];
+                for (size_t k = 0; k < total_seq_len; ++k) {
+                    const int64_t k_pos = static_cast<int64_t>(k);
+                    const bool causal = (k_pos <= q_pos);
+                    const bool same_blk = (q_blk >= 0 && block_ids[k] == q_blk);
+                    const bool in_win = (std::abs(q_pos - k_pos) < win);
+                    const bool allow = in_win && (causal || same_blk);
+                    buf[q * total_seq_len + k] = cast_fn(allow ? 0.0f : neg_inf);
+                }
+            }
+        };
+        if (cfg_.dtype == infinilm::runtime::DataType::kBFloat16) {
+            std::vector<bf16_t> buf(mask_elems);
+            fill_mask(buf.data(), [](float v) { return ::utils::cast<bf16_t, float>(v); });
+            auto src = infinilm::runtime::Tensor::from_blob(buf.data(), {seq_len, total_seq_len}, cfg_.dtype, cpu);
+            mask_dev->copy_from(runtime, src);
+        } else if (cfg_.dtype == infinilm::runtime::DataType::kFloat16) {
+            std::vector<fp16_t> buf(mask_elems);
+            fill_mask(buf.data(), [](float v) { return ::utils::cast<fp16_t, float>(v); });
+            auto src = infinilm::runtime::Tensor::from_blob(buf.data(), {seq_len, total_seq_len}, cfg_.dtype, cpu);
+            mask_dev->copy_from(runtime, src);
+        } else {
+            std::vector<float> buf(mask_elems);
+            fill_mask(buf.data(), [](float v) { return v; });
+            auto src = infinilm::runtime::Tensor::from_blob(buf.data(), {seq_len, total_seq_len}, cfg_.dtype, cpu);
+            mask_dev->copy_from(runtime, src);
+        }
+        runtime.syncStream();
+        sliding_vision_mask = std::move(mask_dev);
+    }
+
+    return language_model_->forward_from_embeddings(
+        input, inputs_embeds, per_layer_inputs, forward_context, sliding_vision_mask);
 }
 
 Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
@@ -278,9 +337,6 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
     try {
         model_config_ = model_config;
         cfg_ = parse_gemma4_text_config(model_config_);
-        if (cfg_.enable_moe_block) {
-            throw std::runtime_error("Gemma4 MoE block is not yet enabled in Phase 1 (planned in Phase 3)");
-        }
 
         const auto dtype = cfg_.dtype;
         model_ = this->bind_child(
