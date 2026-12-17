@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
 """Block 0 breakdown + Clamp before/after full-tensor error metrics (MaxAbsDiff, RelL2, CosineSim)."""
+
 import argparse
 import os
-import subprocess
-import sys
+
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
-from transformers import AutoProcessor, Gemma4ForConditionalGeneration
-from transformers.models.gemma4.modeling_gemma4 import apply_multidimensional_rope
-
 from infinilm import _core as infinicore
 from infinilm.cache import StaticKVCacheConfig
 from infinilm.distributed import DistConfig
 from infinilm.infer_engine import GenerationConfig, InferEngine
 from infinilm.modeling_utils import load_model_state_dict_by_file
+from PIL import Image
+from transformers import AutoProcessor, Gemma4ForConditionalGeneration
+from transformers.models.gemma4.modeling_gemma4 import apply_multidimensional_rope
 
 
 def show_hf(tag: str, t: torch.Tensor, dump_dir: str = None):
     f = t.detach().float().cpu().reshape(-1)
     first5 = [round(x, 6) for x in f[:5].tolist()]
-    print(f"[HF_BLK0] {tag:22s} shape={list(t.shape)} absmean={f.abs().mean().item():.6g} first5={first5}")
+    print(
+        f"[HF_BLK0] {tag:22s} shape={list(t.shape)} absmean={f.abs().mean().item():.6g} first5={first5}"
+    )
     if dump_dir:
-        np.save(os.path.join(dump_dir, f"hf_{tag}.npy"), t.detach().float().cpu().numpy())
+        np.save(
+            os.path.join(dump_dir, f"hf_{tag}.npy"), t.detach().float().cpu().numpy()
+        )
 
 
 def compare_dumps(dump_dir: str, tags):
@@ -41,7 +44,9 @@ def compare_dumps(dump_dir: str, tags):
         max_abs = (a - b).abs().max().item()
         rel_l2 = ((a - b).norm() / (a.norm() + 1e-12)).item()
         cos = F.cosine_similarity(a.unsqueeze(0), b.unsqueeze(0)).item()
-        print(f"[METRIC] {tag:22s} MaxAbsDiff={max_abs:.6f} | RelL2={rel_l2:.6f} | CosSim={cos:.8f}")
+        print(
+            f"[METRIC] {tag:22s} MaxAbsDiff={max_abs:.6f} | RelL2={rel_l2:.6f} | CosSim={cos:.8f}"
+        )
 
 
 def main():
@@ -56,13 +61,31 @@ def main():
 
     proc = AutoProcessor.from_pretrained(args.model_dir)
     img = Image.new("RGB", (256, 256), color=(220, 20, 20))
-    msgs = [{"role": "user", "content": [{"type": "image", "image": img}, {"type": "text", "text": "What color is this image?"}]}]
-    inputs = proc.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt")
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image", "image": img},
+                {"type": "text", "text": "What color is this image?"},
+            ],
+        }
+    ]
+    inputs = proc.apply_chat_template(
+        msgs,
+        tokenize=True,
+        add_generation_prompt=True,
+        return_dict=True,
+        return_tensors="pt",
+    )
 
     print("=== [1/2] HF eager Block 0 + Clamp before/after ===")
-    hf = Gemma4ForConditionalGeneration.from_pretrained(
-        args.model_dir, dtype=torch.bfloat16, attn_implementation="eager"
-    ).to("cuda:0").eval()
+    hf = (
+        Gemma4ForConditionalGeneration.from_pretrained(
+            args.model_dir, dtype=torch.bfloat16, attn_implementation="eager"
+        )
+        .to("cuda:0")
+        .eval()
+    )
     with torch.no_grad():
         pv = inputs["pixel_values"].to("cuda:0", dtype=torch.bfloat16)
         pos = inputs["image_position_ids"].to("cuda:0")
@@ -73,16 +96,36 @@ def main():
 
         cap = {}
         hooks = [
-            b0.input_layernorm.register_forward_hook(lambda m, i, o: cap.__setitem__("2_b0_norm1", o)),
-            qp.linear.register_forward_hook(lambda m, i, o: cap.update({"q_in_clamp": i[0], "q_out_raw": o})),
+            b0.input_layernorm.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("2_b0_norm1", o)
+            ),
+            qp.linear.register_forward_hook(
+                lambda m, i, o: cap.update({"q_in_clamp": i[0], "q_out_raw": o})
+            ),
             qp.register_forward_hook(lambda m, i, o: cap.__setitem__("3_b0_q_proj", o)),
-            b0.self_attn.k_proj.register_forward_hook(lambda m, i, o: cap.__setitem__("3_b0_k_proj", o)),
-            b0.self_attn.v_proj.register_forward_hook(lambda m, i, o: cap.__setitem__("3_b0_v_proj", o)),
-            b0.self_attn.q_norm.register_forward_hook(lambda m, i, o: cap.__setitem__("q_norm", o)),
-            b0.self_attn.k_norm.register_forward_hook(lambda m, i, o: cap.__setitem__("k_norm", o)),
-            b0.self_attn.register_forward_hook(lambda m, i, o: cap.__setitem__("5_b0_attn_out", o[0])),
-            b0.mlp.register_forward_hook(lambda m, i, o: cap.__setitem__("6_b0_mlp_out", o)),
-            b0.register_forward_hook(lambda m, i, o: cap.__setitem__("6_b0_out", o[0] if isinstance(o, tuple) else o)),
+            b0.self_attn.k_proj.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("3_b0_k_proj", o)
+            ),
+            b0.self_attn.v_proj.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("3_b0_v_proj", o)
+            ),
+            b0.self_attn.q_norm.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("q_norm", o)
+            ),
+            b0.self_attn.k_norm.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("k_norm", o)
+            ),
+            b0.self_attn.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("5_b0_attn_out", o[0])
+            ),
+            b0.mlp.register_forward_hook(
+                lambda m, i, o: cap.__setitem__("6_b0_mlp_out", o)
+            ),
+            b0.register_forward_hook(
+                lambda m, i, o: cap.__setitem__(
+                    "6_b0_out", o[0] if isinstance(o, tuple) else o
+                )
+            ),
         ]
         pe = vt.patch_embedder(pv, pos, pad)
         _ = vt(pixel_values=pv, pixel_position_ids=pos)
@@ -113,14 +156,33 @@ def main():
     engine = InferEngine(args.model_dir, device=dev, distributed_config=DistConfig(1))
     load_model_state_dict_by_file(engine, args.model_dir, dtype=infinicore.bfloat16)
 
-    ids = infinicore.from_list([inputs["input_ids"][0].tolist()], dtype=infinicore.int64)
+    ids = infinicore.from_list(
+        [inputs["input_ids"][0].tolist()], dtype=infinicore.int64
+    )
     pv_cpu = inputs["pixel_values"][0].to(torch.bfloat16).contiguous().cpu()
     pos_cpu = inputs["image_position_ids"][0].to(torch.int64).contiguous().cpu()
-    pv_ic = infinicore.from_blob(pv_cpu.data_ptr(), list(pv_cpu.shape), dtype=infinicore.bfloat16, device="cpu", owner=pv_cpu).to(dev)
-    pos_ic = infinicore.from_blob(pos_cpu.data_ptr(), list(pos_cpu.shape), dtype=infinicore.int64, device="cpu", owner=pos_cpu).to(dev)
+    pv_ic = infinicore.from_blob(
+        pv_cpu.data_ptr(),
+        list(pv_cpu.shape),
+        dtype=infinicore.bfloat16,
+        device="cpu",
+        owner=pv_cpu,
+    ).to(dev)
+    pos_ic = infinicore.from_blob(
+        pos_cpu.data_ptr(),
+        list(pos_cpu.shape),
+        dtype=infinicore.int64,
+        device="cpu",
+        owner=pos_cpu,
+    ).to(dev)
 
     engine.reset_cache(StaticKVCacheConfig(max_batch_size=1, max_cache_len=2048))
-    engine.generate(ids, GenerationConfig(max_new_tokens=1, temperature=0.0, top_k=1, top_p=1.0), pixel_values=[pv_ic], tgt_sizes=[pos_ic])
+    engine.generate(
+        ids,
+        GenerationConfig(max_new_tokens=1, temperature=0.0, top_k=1, top_p=1.0),
+        pixel_values=[pv_ic],
+        tgt_sizes=[pos_ic],
+    )
 
     compare_dumps(
         args.dump_dir,

@@ -138,7 +138,6 @@ Gemma4TextParsedConfig parse_gemma4_text_config(
     return cfg;
 }
 
-
 Gemma4VisionParsedConfig parse_gemma4_vision_config(
     const std::shared_ptr<infinilm::config::ModelConfig> &config) {
     Gemma4VisionParsedConfig cfg;
@@ -172,7 +171,6 @@ Gemma4VisionParsedConfig parse_gemma4_vision_config(
     return cfg;
 }
 
-
 Gemma4AudioParsedConfig parse_gemma4_audio_config(
     const std::shared_ptr<infinilm::config::ModelConfig> &config) {
     Gemma4AudioParsedConfig cfg;
@@ -193,8 +191,7 @@ Gemma4AudioParsedConfig parse_gemma4_audio_config(
         && ac.at("subsampling_conv_channels").size() >= 2) {
         cfg.subsampling_conv_channels = {
             ac.at("subsampling_conv_channels")[0].get<size_t>(),
-            ac.at("subsampling_conv_channels")[1].get<size_t>()
-        };
+            ac.at("subsampling_conv_channels")[1].get<size_t>()};
     }
     cfg.conv_kernel_size = get_or_null<size_t>(ac, "conv_kernel_size", 5);
     cfg.attention_chunk_size = get_or_null<size_t>(ac, "attention_chunk_size", 12);

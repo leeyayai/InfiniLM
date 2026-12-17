@@ -3,10 +3,10 @@
 #include "../../layers/linear/linear.hpp"
 #include "../../layers/moe/ep/ep_config.hpp"
 #include "../infinilm_model.hpp"
+#include "gemma4_audio.hpp"
 #include "gemma4_config.hpp"
 #include "gemma4_text.hpp"
 #include "gemma4_vision.hpp"
-#include "gemma4_audio.hpp"
 
 #include <memory>
 

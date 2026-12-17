@@ -556,8 +556,8 @@ infinilm::runtime::Tensor Gemma4AudioAttention::forward(
             std::optional<int>{},
             bd_raw);
         auto bd_padded = (rel_pad > 0)
-                             ? ops::op_cat(runtime, {bd_raw, rel_pad_zeros}, /*dim=*/2)
-                             : bd_raw;
+                           ? ops::op_cat(runtime, {bd_raw, rel_pad_zeros}, /*dim=*/2)
+                           : bd_raw;
         auto bd = bd_padded->view({num_heads_, chunk_size_ * (context_size_ + 1)})
                       ->narrow({{1, 0, chunk_size_ * context_size_}})
                       ->contiguous(runtime)
@@ -638,22 +638,32 @@ infinilm::runtime::Tensor Gemma4AudioLayer::forward(
     ++call_idx;
 
     auto x = feed_forward1_->forward(runtime, hidden_states);
-    if (dump_l0) maybe_dump_audio_f32(runtime, "l0_ffw1", x);
+    if (dump_l0) {
+        maybe_dump_audio_f32(runtime, "l0_ffw1", x);
+    }
     auto residual = x;
 
     x = ops::op_clamp_scalar(runtime, x, -gradient_clipping_, gradient_clipping_);
     x = norm_pre_attn_->forward(runtime, x);
     x = self_attn_->forward(runtime, x, pos_embed, block_masks);
-    if (dump_l0) maybe_dump_audio_f32(runtime, "l0_attn_raw", x);
+    if (dump_l0) {
+        maybe_dump_audio_f32(runtime, "l0_attn_raw", x);
+    }
     x = ops::op_clamp_scalar(runtime, x, -gradient_clipping_, gradient_clipping_);
     x = norm_post_attn_->forward(runtime, x);
     x = ops::op_add(runtime, residual, x);
-    if (dump_l0) maybe_dump_audio_f32(runtime, "l0_after_attn", x);
+    if (dump_l0) {
+        maybe_dump_audio_f32(runtime, "l0_after_attn", x);
+    }
 
     x = lconv1d_->forward(runtime, x);
-    if (dump_l0) maybe_dump_audio_f32(runtime, "l0_lconv", x);
+    if (dump_l0) {
+        maybe_dump_audio_f32(runtime, "l0_lconv", x);
+    }
     x = feed_forward2_->forward(runtime, x);
-    if (dump_l0) maybe_dump_audio_f32(runtime, "l0_ffw2", x);
+    if (dump_l0) {
+        maybe_dump_audio_f32(runtime, "l0_ffw2", x);
+    }
     x = ops::op_clamp_scalar(runtime, x, -gradient_clipping_, gradient_clipping_);
     return norm_out_->forward(runtime, x);
 }
@@ -666,8 +676,7 @@ Gemma4AudioModel::Gemma4AudioModel(
     const Gemma4AudioParsedConfig &cfg)
     : cfg_(cfg) {
     // Precompute sinusoidal relative positional encodings: [context_size/2 + 1, hidden_size]
-    const size_t context_size =
-        cfg.attention_chunk_size + (cfg.attention_context_left - 1) + cfg.attention_context_right;
+    const size_t context_size = cfg.attention_chunk_size + (cfg.attention_context_left - 1) + cfg.attention_context_right;
     const size_t pos_len = context_size / 2 + 1;
     const size_t half = cfg.hidden_size / 2;
     const double log_inc = std::log(10000.0) / static_cast<double>(std::max<size_t>(half - 1, 1));

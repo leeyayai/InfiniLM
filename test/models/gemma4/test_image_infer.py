@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Phase 2A Vision + Text alignment test: InfiniLM (MetaX) vs HuggingFace eager."""
-import argparse
-import sys
-import torch
-from PIL import Image, ImageDraw
-from transformers import AutoProcessor, Gemma4ForConditionalGeneration
 
+import argparse
+
+import torch
 from infinilm import _core as infinicore
-from infinilm.distributed import DistConfig
 from infinilm.cache import StaticKVCacheConfig
+from infinilm.distributed import DistConfig
 from infinilm.infer_engine import GenerationConfig, InferEngine
 from infinilm.modeling_utils import load_model_state_dict_by_file
+from PIL import Image, ImageDraw
+from transformers import AutoProcessor, Gemma4ForConditionalGeneration
 
 
 def make_test_cases():
@@ -39,7 +39,10 @@ def make_test_cases():
                     "role": "user",
                     "content": [
                         {"type": "image", "image": img_red},
-                        {"type": "text", "text": "What color is this image? Answer in one short sentence."},
+                        {
+                            "type": "text",
+                            "text": "What color is this image? Answer in one short sentence.",
+                        },
                     ],
                 }
             ],
@@ -52,7 +55,10 @@ def make_test_cases():
                     "role": "user",
                     "content": [
                         {"type": "image", "image": img_circle},
-                        {"type": "text", "text": "What shape and color are in the center of this image?"},
+                        {
+                            "type": "text",
+                            "text": "What shape and color are in the center of this image?",
+                        },
                     ],
                 }
             ],
@@ -65,7 +71,10 @@ def make_test_cases():
                     "role": "user",
                     "content": [
                         {"type": "image", "image": img_stripes},
-                        {"type": "text", "text": "Describe the pattern and colors in this image briefly."},
+                        {
+                            "type": "text",
+                            "text": "Describe the pattern and colors in this image briefly.",
+                        },
                     ],
                 }
             ],
@@ -79,7 +88,10 @@ def make_test_cases():
                     "content": [
                         {"type": "image", "image": img_red},
                         {"type": "image", "image": img_green},
-                        {"type": "text", "text": "What are the colors of the first image and the second image?"},
+                        {
+                            "type": "text",
+                            "text": "What are the colors of the first image and the second image?",
+                        },
                     ],
                 }
             ],
@@ -103,11 +115,15 @@ def torch_to_infinicore(t: torch.Tensor, ic_dtype, ic_device):
 
 
 def run_hf(model_dir, processor, cases):
-    model = Gemma4ForConditionalGeneration.from_pretrained(
-        model_dir,
-        dtype=torch.bfloat16,
-        attn_implementation="eager",
-    ).to("cuda:0").eval()
+    model = (
+        Gemma4ForConditionalGeneration.from_pretrained(
+            model_dir,
+            dtype=torch.bfloat16,
+            attn_implementation="eager",
+        )
+        .to("cuda:0")
+        .eval()
+    )
 
     results = []
     with torch.no_grad():
@@ -152,8 +168,12 @@ def run_infinilm(model_dir, processor, cases):
         plen = len(ids_list)
         input_ids_ic = infinicore.from_list([ids_list], dtype=infinicore.int64)
 
-        pv_all = inputs["pixel_values"].to(torch.bfloat16)  # [N_img, max_patches, patch_pixels]
-        pos_all = inputs["image_position_ids"].to(torch.int64)  # [N_img, max_patches, 2]
+        pv_all = inputs["pixel_values"].to(
+            torch.bfloat16
+        )  # [N_img, max_patches, patch_pixels]
+        pos_all = inputs["image_position_ids"].to(
+            torch.int64
+        )  # [N_img, max_patches, 2]
 
         pixel_values_list = [
             torch_to_infinicore(pv_all[i], infinicore.bfloat16, dev)
@@ -164,7 +184,11 @@ def run_infinilm(model_dir, processor, cases):
             for i in range(pos_all.shape[0])
         ]
 
-        engine.reset_cache(StaticKVCacheConfig(max_batch_size=1, max_cache_len=max(2048, plen + max_new + 64)))
+        engine.reset_cache(
+            StaticKVCacheConfig(
+                max_batch_size=1, max_cache_len=max(2048, plen + max_new + 64)
+            )
+        )
         gen_cfg = GenerationConfig(
             max_new_tokens=max_new,
             temperature=0.0,
@@ -177,7 +201,10 @@ def run_infinilm(model_dir, processor, cases):
             pixel_values=pixel_values_list,
             tgt_sizes=tgt_sizes_list,
         )
-        gen_ids = [int(t.to_numpy().reshape(-1)[0]) if hasattr(t, "to_numpy") else int(t) for t in raw_out]
+        gen_ids = [
+            int(t.to_numpy().reshape(-1)[0]) if hasattr(t, "to_numpy") else int(t)
+            for t in raw_out
+        ]
         text = processor.tokenizer.decode(gen_ids, skip_special_tokens=True)
         results.append((name, plen, gen_ids, text))
 
@@ -216,12 +243,20 @@ def main():
         matched_prefix += pref
         total_tokens += len(hf_ids)
         status = "PASS" if is_exact else f"DIFF@{pref}/{len(hf_ids)}"
-        print(f"[{name:23s}] plen={plen:4d} | {status:12s} | HF={hf_txt!r} | LM={lm_txt!r}")
+        print(
+            f"[{name:23s}] plen={plen:4d} | {status:12s} | HF={hf_txt!r} | LM={lm_txt!r}"
+        )
 
     print("\n================ VISION SUMMARY ================")
-    print(f"Exact sequence match : {exact}/{len(cases)} ({100.0 * exact / len(cases):.1f}%)")
-    print(f"First-token match    : {first_tok}/{len(cases)} ({100.0 * first_tok / len(cases):.1f}%)")
-    print(f"Matched prefix tokens: {matched_prefix}/{total_tokens} ({100.0 * matched_prefix / max(total_tokens, 1):.1f}%)")
+    print(
+        f"Exact sequence match : {exact}/{len(cases)} ({100.0 * exact / len(cases):.1f}%)"
+    )
+    print(
+        f"First-token match    : {first_tok}/{len(cases)} ({100.0 * first_tok / len(cases):.1f}%)"
+    )
+    print(
+        f"Matched prefix tokens: {matched_prefix}/{total_tokens} ({100.0 * matched_prefix / max(total_tokens, 1):.1f}%)"
+    )
 
 
 if __name__ == "__main__":

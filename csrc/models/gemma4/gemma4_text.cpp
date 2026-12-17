@@ -5,7 +5,6 @@
 #include <exception>
 #include <stdexcept>
 
-
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -13,7 +12,9 @@ namespace {
 void dump_text_tensor_f32(infinilm::runtime::Runtime &runtime, const char *tag,
                           const infinilm::runtime::Tensor &t) {
     const char *dir = std::getenv("GEMMA4_DEC_DUMP_DIR");
-    if (!dir || !*dir || !t) return;
+    if (!dir || !*dir || !t) {
+        return;
+    }
     auto c = t->is_contiguous() ? t : t->contiguous(runtime);
     const size_t n = c->numel();
     std::vector<float> out(n, 0.0f);
@@ -325,7 +326,6 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
     return norm_->forward(runtime, hidden_states);
 }
 
-
 infinilm::runtime::Tensor Gemma4TextModel::embed_tokens_raw(
     infinilm::runtime::Runtime &runtime,
     const infinilm::runtime::Tensor &input_ids) const {
@@ -385,11 +385,12 @@ infinilm::runtime::Tensor Gemma4TextModel::forward_from_embeddings(
     for (size_t i = 0; i < layers_.size(); ++i) {
         infinilm::runtime::Tensor layer_ple;
         if (cfg_.hidden_size_per_layer_input > 0) {
-            layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view(
-                {batch_size, seq_len, cfg_.hidden_size_per_layer_input});
+            layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view({batch_size, seq_len, cfg_.hidden_size_per_layer_input});
         }
         hidden_states = layers_[i]->forward(positions, hidden_states, layer_ple, forward_context, shared_kv, sliding_vision_mask);
-        if (i == 0) { dump_text_tensor_f32(runtime, "dec_layer0_out", hidden_states); }
+        if (i == 0) {
+            dump_text_tensor_f32(runtime, "dec_layer0_out", hidden_states);
+        }
     }
     return norm_->forward(runtime, hidden_states);
 }

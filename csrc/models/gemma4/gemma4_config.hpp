@@ -79,7 +79,6 @@ struct Gemma4TextParsedConfig {
     }
 };
 
-
 struct Gemma4VisionParsedConfig {
     bool enabled = false;
     size_t hidden_size = 768;
@@ -100,7 +99,6 @@ struct Gemma4VisionParsedConfig {
 
 Gemma4VisionParsedConfig parse_gemma4_vision_config(
     const std::shared_ptr<infinilm::config::ModelConfig> &config);
-
 
 struct Gemma4AudioParsedConfig {
     bool enabled = false;

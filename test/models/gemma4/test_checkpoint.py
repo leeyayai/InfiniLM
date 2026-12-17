@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checkpoint loading & state_dict completeness test for Gemma 4 on InfiniLM (MetaX)."""
-import argparse
+
 import os
 import unittest
 
@@ -9,7 +9,6 @@ from infinilm.cache import StaticKVCacheConfig
 from infinilm.distributed import DistConfig
 from infinilm.infer_engine import InferEngine
 from infinilm.modeling_utils import load_model_state_dict_by_file
-
 
 MODEL_DIR = os.environ.get("GEMMA4_MODEL_DIR", "/data/models/gemma-4-E2B-it")
 

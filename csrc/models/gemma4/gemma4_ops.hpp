@@ -6,10 +6,10 @@
 #include "runtime/tensor.hpp"
 #include "runtime/utils.hpp"
 
-#include <sstream>
-#include <stdexcept>
 #include <cstdint>
 #include <cstring>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
 inline std::string gemma4_shape_str(const infinilm::runtime::Tensor &t) {
     if (!t) {
@@ -137,7 +137,6 @@ inline infinilm::runtime::Tensor op_logit_softcap(
     return op_add(runtime, twice, neg_cap, 1.0);
 }
 
-
 inline infinilm::runtime::Tensor op_relu(
     infinilm::runtime::Runtime &runtime,
     const infinilm::runtime::Tensor &x) {
@@ -159,10 +158,8 @@ inline infinilm::runtime::Tensor op_clamp(
         return x;
     }
     auto out = infinilm::runtime::Tensor::empty(runtime, x->shape(), x->dtype());
-    const std::optional<infinilm::runtime::Tensor> min_opt =
-        lo_1d ? std::optional<infinilm::runtime::Tensor>{lo_1d} : std::nullopt;
-    const std::optional<infinilm::runtime::Tensor> max_opt =
-        hi_1d ? std::optional<infinilm::runtime::Tensor>{hi_1d} : std::nullopt;
+    const std::optional<infinilm::runtime::Tensor> min_opt = lo_1d ? std::optional<infinilm::runtime::Tensor>{lo_1d} : std::nullopt;
+    const std::optional<infinilm::runtime::Tensor> max_opt = hi_1d ? std::optional<infinilm::runtime::Tensor>{hi_1d} : std::nullopt;
     infinilm::execution::submit<infini::ops::Clamp>(
         runtime, infini::ops::Clamp::DefaultConfig(runtime.device().type()),
         x, min_opt, max_opt, out);
@@ -206,7 +203,6 @@ inline float read_scalar_float(
     }
     throw std::invalid_argument("read_scalar_float unsupported dtype");
 }
-
 
 inline infinilm::runtime::Tensor op_cat(
     infinilm::runtime::Runtime &runtime,
@@ -304,9 +300,11 @@ inline infinilm::runtime::Tensor op_conv2d(
     const size_t kH = weight->size(2);
     const size_t kW = weight->size(3);
     const size_t H_out = (H_in + 2 * static_cast<size_t>(padding[0]) - static_cast<size_t>(dilation[0]) * (kH - 1) - 1)
-                         / static_cast<size_t>(stride[0]) + 1;
+                           / static_cast<size_t>(stride[0])
+                       + 1;
     const size_t W_out = (W_in + 2 * static_cast<size_t>(padding[1]) - static_cast<size_t>(dilation[1]) * (kW - 1) - 1)
-                         / static_cast<size_t>(stride[1]) + 1;
+                           / static_cast<size_t>(stride[1])
+                       + 1;
     auto out = infinilm::runtime::Tensor::empty(runtime, {N, C_out, H_out, W_out}, in_c->dtype());
     infinilm::execution::submit<infini::ops::Conv2d>(
         runtime, infini::ops::Conv2d::DefaultConfig(runtime.device().type()),
@@ -329,7 +327,8 @@ inline infinilm::runtime::Tensor op_conv1d(
     const size_t C_out = weight->size(0);
     const size_t kL = weight->size(2);
     const size_t L_out = (L_in + 2 * static_cast<size_t>(padding[0]) - static_cast<size_t>(dilation[0]) * (kL - 1) - 1)
-                         / static_cast<size_t>(stride[0]) + 1;
+                           / static_cast<size_t>(stride[0])
+                       + 1;
     auto out = infinilm::runtime::Tensor::empty(runtime, {N, C_out, L_out}, in_c->dtype());
     infinilm::execution::submit<infini::ops::Conv1d>(
         runtime, infini::ops::Conv1d::DefaultConfig(runtime.device().type()),

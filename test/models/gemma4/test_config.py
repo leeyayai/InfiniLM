@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for Gemma 4 config-driven geometry across E2B / E4B / 31B / 26B-A4B."""
+
 import json
 import os
-import tempfile
 import unittest
-
-import infinilm
-from infinilm import _core as infinicore
 
 
 def _make_config(
@@ -91,28 +88,61 @@ class TestGemma4Config(unittest.TestCase):
     def test_config_validation_all_four_sizes(self):
         variants = {
             "E2B": _make_config(
-                num_layers=35, hidden_size=1536, intermediate_size=6144,
-                num_q_heads=8, num_kv_heads=1, head_dim=256, global_head_dim=512,
-                sliding_window=512, num_kv_shared_layers=20, use_double_wide_mlp=True,
-                ple_dim=256, full_stride=5,
+                num_layers=35,
+                hidden_size=1536,
+                intermediate_size=6144,
+                num_q_heads=8,
+                num_kv_heads=1,
+                head_dim=256,
+                global_head_dim=512,
+                sliding_window=512,
+                num_kv_shared_layers=20,
+                use_double_wide_mlp=True,
+                ple_dim=256,
+                full_stride=5,
             ),
             "E4B": _make_config(
-                num_layers=42, hidden_size=2560, intermediate_size=10240,
-                num_q_heads=8, num_kv_heads=2, head_dim=256, global_head_dim=512,
-                sliding_window=512, num_kv_shared_layers=18, use_double_wide_mlp=False,
-                ple_dim=256, full_stride=6,
+                num_layers=42,
+                hidden_size=2560,
+                intermediate_size=10240,
+                num_q_heads=8,
+                num_kv_heads=2,
+                head_dim=256,
+                global_head_dim=512,
+                sliding_window=512,
+                num_kv_shared_layers=18,
+                use_double_wide_mlp=False,
+                ple_dim=256,
+                full_stride=6,
             ),
             "31B": _make_config(
-                num_layers=60, hidden_size=5376, intermediate_size=21504,
-                num_q_heads=32, num_kv_heads=16, head_dim=256, global_head_dim=512,
-                sliding_window=1024, attention_k_eq_v=True, num_global_kv_heads=4,
-                ple_dim=0, full_stride=6,
+                num_layers=60,
+                hidden_size=5376,
+                intermediate_size=21504,
+                num_q_heads=32,
+                num_kv_heads=16,
+                head_dim=256,
+                global_head_dim=512,
+                sliding_window=1024,
+                attention_k_eq_v=True,
+                num_global_kv_heads=4,
+                ple_dim=0,
+                full_stride=6,
             ),
             "26B-A4B": _make_config(
-                num_layers=30, hidden_size=2816, intermediate_size=2112,
-                num_q_heads=16, num_kv_heads=8, head_dim=256, global_head_dim=512,
-                sliding_window=1024, attention_k_eq_v=True, num_global_kv_heads=2,
-                ple_dim=0, enable_moe_block=True, full_stride=6,
+                num_layers=30,
+                hidden_size=2816,
+                intermediate_size=2112,
+                num_q_heads=16,
+                num_kv_heads=8,
+                head_dim=256,
+                global_head_dim=512,
+                sliding_window=1024,
+                attention_k_eq_v=True,
+                num_global_kv_heads=2,
+                ple_dim=0,
+                enable_moe_block=True,
+                full_stride=6,
             ),
         }
         for name, cfg in variants.items():

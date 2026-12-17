@@ -4,11 +4,10 @@
 #include "../models_registry.hpp"
 #include "gemma4_ops.hpp"
 
-#include <exception>
 #include <cstring>
+#include <exception>
 #include <stdexcept>
 #include <vector>
-
 
 #include <cstdlib>
 #include <fstream>
@@ -16,7 +15,9 @@ namespace {
 void dump_dec_tensor_f32(infinilm::runtime::Runtime &runtime, const char *tag,
                          const infinilm::runtime::Tensor &t) {
     const char *dir = std::getenv("GEMMA4_DEC_DUMP_DIR");
-    if (!dir || !*dir || !t) return;
+    if (!dir || !*dir || !t) {
+        return;
+    }
     auto c = t->is_contiguous() ? t : t->contiguous(runtime);
     const size_t n = c->numel();
     std::vector<float> out(n, 0.0f);
