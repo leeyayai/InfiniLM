@@ -1,8 +1,8 @@
-import os
-#!/usr/bin/env python3
 """Phase 2A Vision + Text alignment test: InfiniLM (MetaX) vs HuggingFace eager."""
 
+#!/usr/bin/env python3
 import argparse
+import os
 
 import torch
 from infinilm import _core as infinicore
@@ -187,7 +187,11 @@ def run_infinilm(model_dir, processor, cases):
 
         engine.reset_cache(
             StaticKVCacheConfig(
-                max_batch_size=1, max_cache_len=max(int(os.environ.get("GEMMA4_MAX_CACHE_LEN", "2048")), plen + max_new + 64)
+                max_batch_size=1,
+                max_cache_len=max(
+                    int(os.environ.get("GEMMA4_MAX_CACHE_LEN", "2048")),
+                    plen + max_new + 64,
+                ),
             )
         )
         gen_cfg = GenerationConfig(
@@ -212,12 +216,13 @@ def run_infinilm(model_dir, processor, cases):
     return results
 
 
-
 def _hf_worker(q, fn, args):
     q.put(fn(*args))
 
+
 def _run_hf_isolated(*args):
     import multiprocessing as mp
+
     if os.environ.get("GEMMA4_ISOLATE_HF", "0") != "1":
         return run_hf(*args)
     ctx = mp.get_context("spawn")
@@ -229,6 +234,7 @@ def _run_hf_isolated(*args):
     if proc.exitcode != 0:
         raise RuntimeError(f"HF subprocess failed with code {proc.exitcode}")
     return res
+
 
 def main():
     parser = argparse.ArgumentParser()

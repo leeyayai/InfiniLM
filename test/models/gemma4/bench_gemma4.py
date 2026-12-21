@@ -4,22 +4,20 @@
 Measures weight load time, GPU peak memory, TTFT, Prefill TPS, TPOT, Decode TPS,
 and estimated effective HBM bandwidth.
 """
+
 import argparse
 import json
-import os
 import statistics
 import subprocess
 import time
 from pathlib import Path
 
-from transformers import AutoTokenizer
-
-import infinilm
 from infinilm import _core as infinicore
 from infinilm.cache import StaticKVCacheConfig
 from infinilm.distributed import DistConfig
 from infinilm.infer_engine import GenerationConfig, InferEngine
 from infinilm.modeling_utils import load_model_state_dict_by_file
+from transformers import AutoTokenizer
 
 
 def get_gpu_mem_mib() -> int:
@@ -28,6 +26,7 @@ def get_gpu_mem_mib() -> int:
         pass
         # fallback: parse "12345/65536 MiB"
         import re
+
         m = re.search(r"(\d+)\s*/\s*(\d+)\s*MiB", out)
         if m:
             return int(m.group(1))
@@ -42,7 +41,9 @@ def build_prompt_ids(tok, target_len: int) -> list[int]:
         "and KV caching work together during autoregressive LLM inference. "
         "Provide a detailed step-by-step technical breakdown with numbered sections."
     )
-    filler = " Please keep the technical explanation thorough, structured, and concrete."
+    filler = (
+        " Please keep the technical explanation thorough, structured, and concrete."
+    )
     text = base
     while True:
         chat = tok.apply_chat_template(
@@ -65,7 +66,11 @@ def run_once(engine, input_ids: list[int], max_new_tokens: int, cache_len: int):
         top_p=1.0,
     )
     t0 = time.perf_counter()
-    out_ids = list(engine.generate(infinicore.from_list([input_ids], dtype=infinicore.int64), gen_cfg))
+    out_ids = list(
+        engine.generate(
+            infinicore.from_list([input_ids], dtype=infinicore.int64), gen_cfg
+        )
+    )
     t1 = time.perf_counter()
     return (t1 - t0) * 1000.0, len(out_ids)
 
@@ -77,8 +82,12 @@ def main():
     ap.add_argument("--decode-tokens", type=int, default=64)
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--max-cache-len", type=int, default=1024)
-    ap.add_argument("--active-gb", type=float, default=0.0,
-                    help="Active weight size in GB per decode token (for effective BW estimate)")
+    ap.add_argument(
+        "--active-gb",
+        type=float,
+        default=0.0,
+        help="Active weight size in GB per decode token (for effective BW estimate)",
+    )
     ap.add_argument("--out-json", default="")
     args = ap.parse_args()
 
@@ -148,15 +157,21 @@ def main():
         "benchmarks": results,
     }
     print(f"\n================ BENCHMARK: {model_name} ================")
-    print(f"Init: {summary['init_s']}s | Load: {summary['load_s']}s | "
-          f"GPU Mem (init/load/peak): {mem_init}/{mem_load}/{mem_peak} MiB")
-    print(f"{'PromptLen':>9} | {'GenTok':>6} | {'TTFT(ms)':>9} | {'Prefill(t/s)':>12} | "
-          f"{'TPOT(ms)':>9} | {'Decode(t/s)':>11} | {'EffBW(GB/s)':>11}")
+    print(
+        f"Init: {summary['init_s']}s | Load: {summary['load_s']}s | "
+        f"GPU Mem (init/load/peak): {mem_init}/{mem_load}/{mem_peak} MiB"
+    )
+    print(
+        f"{'PromptLen':>9} | {'GenTok':>6} | {'TTFT(ms)':>9} | {'Prefill(t/s)':>12} | "
+        f"{'TPOT(ms)':>9} | {'Decode(t/s)':>11} | {'EffBW(GB/s)':>11}"
+    )
     print("-" * 82)
     for r in results:
-        print(f"{r['prompt_len']:>9} | {r['decode_tokens']:>6} | {r['ttft_ms']:>9.2f} | "
-              f"{r['prefill_tps']:>12.2f} | {r['tpot_ms']:>9.2f} | "
-              f"{r['decode_tps']:>11.2f} | {r['eff_bw_gbs']:>11.2f}")
+        print(
+            f"{r['prompt_len']:>9} | {r['decode_tokens']:>6} | {r['ttft_ms']:>9.2f} | "
+            f"{r['prefill_tps']:>12.2f} | {r['tpot_ms']:>9.2f} | "
+            f"{r['decode_tps']:>11.2f} | {r['eff_bw_gbs']:>11.2f}"
+        )
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(summary, indent=2), encoding="utf-8")
         print(f"Saved -> {args.out_json}")
