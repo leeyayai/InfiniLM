@@ -187,7 +187,10 @@ infinilm::runtime::Tensor Gemma4TextExperts::forward(
     w_dst->copy_from(runtime, topk_weights);
     runtime.syncStream();
 
-    const std::vector<float> expert_scales = read_device_1d_as_float(runtime, per_expert_scale);
+    if (expert_scales_host_.empty()) {
+        expert_scales_host_ = read_device_1d_as_float(runtime, per_expert_scale);
+    }
+    const std::vector<float> &expert_scales = expert_scales_host_;
 
     // Group (token_idx, combined_weight = topk_weight * per_expert_scale[e]) by active expert
     std::vector<std::vector<std::pair<size_t, float>>> buckets(num_experts_);
@@ -228,12 +231,21 @@ infinilm::runtime::Tensor Gemma4TextExperts::forward(
             auto gate_up = infinilm::runtime::Tensor::empty(runtime, {1, 2 * intermediate_size_}, dtype_);
             run_moe_gemm(runtime, x_e, w_gu_t, 1.0f, 0.0f, gate_up);
 
-            auto gate = gate_up->narrow({{1, 0, intermediate_size_}});
-            auto up = gate_up->narrow({{1, intermediate_size_, intermediate_size_}});
+            auto gate = gate_up->narrow({{1, 0, intermediate_size_}})->contiguous(runtime);
+            auto up = gate_up->narrow({{1, intermediate_size_, intermediate_size_}})->contiguous(runtime);
             auto act = ops::op_mul(runtime, ops::op_gelu_tanh(runtime, gate), up); // [1, I]
 
+            auto y_e = infinilm::runtime::Tensor::empty(runtime, {1, hidden_size_}, dtype_);
+            run_moe_gemm(runtime, act, w_dn_t, 1.0f, 0.0f, y_e);
+
             auto dst_row = final_hidden->narrow({{0, tok, 1}}); // [1, H]
-            run_moe_gemm(runtime, act, w_dn_t, w, 1.0f, dst_row);
+            infinilm::execution::submit<infini::ops::Add>(
+                runtime,
+                infini::ops::Add::DefaultConfig(dev_type),
+                dst_row,
+                y_e,
+                static_cast<double>(w),
+                dst_row);
         } else {
             // Batched prefill path: gather rows on GPU, batched GEMM + gelu_tanh + Mul + GEMM, scatter-add on GPU.
             auto x_e = infinilm::runtime::Tensor::empty(runtime, {m, hidden_size_}, dtype_);

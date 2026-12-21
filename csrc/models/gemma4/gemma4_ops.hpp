@@ -129,12 +129,17 @@ inline infinilm::runtime::Tensor op_logit_softcap(
     const infinilm::runtime::Tensor &two_over_cap,
     const infinilm::runtime::Tensor &two_times_cap,
     const infinilm::runtime::Tensor &neg_cap) {
-    auto scaled = op_mul(runtime, logits, two_over_cap);
-    auto sig = infinilm::runtime::Tensor::empty(runtime, scaled->shape(), scaled->dtype());
+    auto out = logits;
+    auto tmp = infinilm::runtime::Tensor::empty(runtime, logits->shape(), logits->dtype());
+    infinilm::execution::submit<infini::ops::Mul>(
+        runtime, infini::ops::Mul::DefaultConfig(runtime.device().type()), out, two_over_cap, tmp);
     infinilm::execution::submit<infini::ops::Sigmoid>(
-        runtime, infini::ops::Sigmoid::DefaultConfig(runtime.device().type()), scaled, sig);
-    auto twice = op_mul(runtime, sig, two_times_cap);
-    return op_add(runtime, twice, neg_cap, 1.0);
+        runtime, infini::ops::Sigmoid::DefaultConfig(runtime.device().type()), tmp, out);
+    infinilm::execution::submit<infini::ops::Mul>(
+        runtime, infini::ops::Mul::DefaultConfig(runtime.device().type()), out, two_times_cap, tmp);
+    infinilm::execution::submit<infini::ops::Add>(
+        runtime, infini::ops::Add::DefaultConfig(runtime.device().type()), tmp, neg_cap, 1.0, out);
+    return out;
 }
 
 inline infinilm::runtime::Tensor op_relu(

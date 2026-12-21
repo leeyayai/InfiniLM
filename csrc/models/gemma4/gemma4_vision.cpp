@@ -4,55 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
-static thread_local bool g_vis_is_layer0 = false;
-static thread_local bool g_vis_is_b0_qproj = false;
-static void debug_vision_tensor(
-    infinilm::runtime::Runtime &runtime, const char *tag, const infinilm::runtime::Tensor &t) {
-    if (!std::getenv("GEMMA4_DEBUG_VISION")) {
-        return;
-    }
-    auto c = t->is_contiguous() ? t : t->contiguous(runtime);
-    const size_t n = c->numel();
-    std::vector<float> vals(n);
-    if (c->dtype() == infinilm::runtime::DataType::kBFloat16) {
-        std::vector<uint16_t> raw(n);
-        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(uint16_t));
-        runtime.syncStream();
-        for (size_t i = 0; i < n; ++i) {
-            uint32_t u = static_cast<uint32_t>(raw[i]) << 16;
-            std::memcpy(&vals[i], &u, sizeof(float));
-        }
-    } else if (c->dtype() == infinilm::runtime::DataType::kFloat32) {
-        runtime.memcpyD2H(vals.data(), c->data(), n * sizeof(float));
-        runtime.syncStream();
-    }
-    double abs_sum = 0.0;
-    for (float v : vals) {
-        abs_sum += std::abs(static_cast<double>(v));
-    }
-    std::cerr << "[LM_VIS] " << tag << " shape=[";
-    for (size_t i = 0; i < c->ndim(); ++i) {
-        std::cerr << (i ? "," : "") << c->size(i);
-    }
-    std::cerr << "] absmean=" << (n ? abs_sum / n : 0.0) << " first5=[";
-    for (size_t i = 0; i < std::min<size_t>(5, n); ++i) {
-        std::cerr << (i ? ", " : "") << vals[i];
-    }
-    std::cerr << "]\n";
-    if (const char *ddir = std::getenv("GEMMA4_DUMP_DIR")) {
-        std::string p = std::string(ddir) + "/lm_" + tag + ".bin";
-        std::ofstream ofs(p, std::ios::binary);
-        ofs.write(reinterpret_cast<const char *>(vals.data()), vals.size() * sizeof(float));
-    }
-}
-
 namespace infinilm::models::gemma4 {
 
 namespace {
@@ -208,14 +163,8 @@ infinilm::runtime::Tensor Gemma4ClippableLinear::forward(
     if (use_clipped_linears_) {
         ensure_bounds_cached(runtime);
         x = ops::op_clamp(runtime, x, input_min_1d_, input_max_1d_);
-        if (g_vis_is_b0_qproj) {
-            debug_vision_tensor(runtime, "q_in_clamp", x);
-        }
     }
     auto y = linear_->forward(runtime, x);
-    if (g_vis_is_b0_qproj) {
-        debug_vision_tensor(runtime, "q_out_raw", y);
-    }
     if (use_clipped_linears_) {
         y = ops::op_clamp(runtime, y, output_min_1d_, output_max_1d_);
     }
@@ -374,33 +323,15 @@ infinilm::runtime::Tensor Gemma4VisionAttention::forward(
     const size_t H = cfg_.num_attention_heads;
     const size_t H_kv = cfg_.num_key_value_heads;
     const size_t D = cfg_.head_dim;
-
-    g_vis_is_b0_qproj = g_vis_is_layer0;
     auto q_lin = q_proj_->forward(runtime, hidden_states);
-    g_vis_is_b0_qproj = false;
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "3_b0_q_proj", q_lin);
-    }
     auto q = q_norm_->forward(runtime, q_lin->view({L, H, D}));
     q = apply_2d_rope(runtime, q, clamped_pos_x, clamped_pos_y);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "4_b0_q_rope", q);
-    }
 
     auto k_lin = k_proj_->forward(runtime, hidden_states);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "3_b0_k_proj", k_lin);
-    }
     auto k = k_norm_->forward(runtime, k_lin->view({L, H_kv, D}));
     k = apply_2d_rope(runtime, k, clamped_pos_x, clamped_pos_y);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "4_b0_k_rope", k);
-    }
 
     auto v_lin = v_proj_->forward(runtime, hidden_states);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "3_b0_v_proj", v_lin);
-    }
     auto v = v_lin->view({L, H_kv, D});
     v = ops::op_rms_norm_unscaled(runtime, v, v_norm_ones_, static_cast<float>(cfg_.rms_norm_eps));
 
@@ -477,22 +408,13 @@ infinilm::runtime::Tensor Gemma4VisionEncoderLayer::forward(
     const infinilm::runtime::Tensor &attn_pad_mask) const {
     auto residual = hidden_states;
     auto h = input_layernorm_->forward(runtime, hidden_states);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "2_b0_norm1", h);
-    }
     h = self_attn_->forward(runtime, h, clamped_pos_x, clamped_pos_y, attn_pad_mask);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "5_b0_attn_out", h);
-    }
     h = post_attention_layernorm_->forward(runtime, h);
     h = ops::op_add(runtime, residual, h, 1.0);
 
     residual = h;
     h = pre_feedforward_layernorm_->forward(runtime, h);
     h = mlp_->forward(runtime, h);
-    if (g_vis_is_layer0) {
-        debug_vision_tensor(runtime, "6_b0_mlp_out", h);
-    }
     h = post_feedforward_layernorm_->forward(runtime, h);
     return ops::op_add(runtime, residual, h, 1.0);
 }
@@ -522,14 +444,10 @@ infinilm::runtime::Tensor Gemma4VisionEncoder::forward(
     const infinilm::runtime::Tensor &attn_pad_mask) const {
     auto h = inputs_embeds;
     for (size_t li = 0; li < layers_.size(); ++li) {
-        g_vis_is_layer0 = (li == 0);
         h = layers_[li]->forward(runtime, h, clamped_pos_x, clamped_pos_y, attn_pad_mask);
-        g_vis_is_layer0 = false;
         if (li == 0) {
-            debug_vision_tensor(runtime, "step3_layer0", h);
         }
         if (li + 1 == layers_.size()) {
-            debug_vision_tensor(runtime, "step3_layer_last", h);
         }
     }
     return h;
@@ -623,10 +541,7 @@ infinilm::runtime::Tensor Gemma4VisionModel::forward(
         valid_mask_dev = upload_float_vec(runtime, valid_f, {num_patches, 1}, cfg_.dtype);
         attn_pad_mask_dev = upload_float_vec(runtime, pad_bias, {1, 1, num_patches}, cfg_.dtype);
     }
-
-    debug_vision_tensor(runtime, "step1_pv", pv);
     auto inputs_embeds = patch_embedder_->forward(runtime, pv, pos_x_dev, pos_y_dev, valid_mask_dev);
-    debug_vision_tensor(runtime, "step2_patch_emb", inputs_embeds);
     auto encoded = encoder_->forward(runtime, inputs_embeds, pos_x_dev, pos_y_dev, attn_pad_mask_dev);
 
     // Spatial pooling + sqrt(hidden_size) scaling + strip padding in one GPU Gemm
@@ -682,7 +597,6 @@ infinilm::runtime::Tensor Gemma4VisionModel::forward(
         auto scale = std_scale_.tensor()->view({1, cfg_.hidden_size});
         pooled = ops::op_mul(runtime, ops::op_add(runtime, pooled, bias, -1.0), scale);
     }
-    debug_vision_tensor(runtime, "step4a_pooled_768", pooled);
     return pooled;
 }
 
@@ -709,7 +623,6 @@ infinilm::runtime::Tensor Gemma4MultimodalEmbedder::forward(
     const infinilm::runtime::Tensor &inputs_embeds) const {
     auto normed = ops::op_rms_norm_unscaled(runtime, inputs_embeds, ones_weight_, eps_);
     auto out = embedding_projection_->forward(runtime, normed);
-    debug_vision_tensor(runtime, "step4b_proj_1536", out);
     return out;
 }
 

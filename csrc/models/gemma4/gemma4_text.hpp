@@ -111,6 +111,8 @@ public:
         infinilm::global_state::ForwardContext &forward_context,
         const infinilm::runtime::Tensor &sliding_vision_mask = {}) const;
 
+    infinilm::runtime::Tensor embed_weight() const { return embed_tokens_->weight(); }
+
 private:
     Gemma4TextParsedConfig cfg_;
     std::shared_ptr<infinilm::layers::Embedding> embed_tokens_;

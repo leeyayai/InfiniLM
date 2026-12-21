@@ -112,40 +112,6 @@ inline std::vector<uint8_t> read_mask_to_host(
     return out;
 }
 
-inline void maybe_dump_audio_f32(
-    infinilm::runtime::Runtime &runtime,
-    const char *tag,
-    const infinilm::runtime::Tensor &t) {
-    const char *dir = std::getenv("GEMMA4_AUDIO_DUMP_DIR");
-    if (!dir || !*dir || !t) {
-        return;
-    }
-    auto c = t->is_contiguous() ? t : t->contiguous(runtime);
-    const size_t n = c->numel();
-    std::vector<float> out(n, 0.0f);
-    if (c->dtype() == infinilm::runtime::DataType::kBFloat16) {
-        std::vector<uint16_t> raw(n);
-        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(uint16_t));
-        runtime.syncStream();
-        for (size_t i = 0; i < n; ++i) {
-            uint32_t u = static_cast<uint32_t>(raw[i]) << 16;
-            std::memcpy(&out[i], &u, sizeof(float));
-        }
-    } else if (c->dtype() == infinilm::runtime::DataType::kFloat32) {
-        runtime.memcpyD2H(out.data(), c->data(), n * sizeof(float));
-        runtime.syncStream();
-    } else if (c->dtype() == infinilm::runtime::DataType::kFloat16) {
-        std::vector<fp16_t> raw(n);
-        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(fp16_t));
-        runtime.syncStream();
-        for (size_t i = 0; i < n; ++i) {
-            out[i] = ::utils::cast<float, fp16_t>(raw[i]);
-        }
-    }
-    std::ofstream ofs(std::string(dir) + "/lm_audio_" + tag + ".bin", std::ios::binary);
-    ofs.write(reinterpret_cast<const char *>(out.data()), n * sizeof(float));
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -634,36 +600,18 @@ infinilm::runtime::Tensor Gemma4AudioLayer::forward(
     const infinilm::runtime::Tensor &pos_embed,
     const std::vector<infinilm::runtime::Tensor> &block_masks) const {
     static thread_local int call_idx = 0;
-    const bool dump_l0 = (std::getenv("GEMMA4_AUDIO_L0_DUMP") != nullptr) && (call_idx % 12 == 0);
-    ++call_idx;
-
     auto x = feed_forward1_->forward(runtime, hidden_states);
-    if (dump_l0) {
-        maybe_dump_audio_f32(runtime, "l0_ffw1", x);
-    }
     auto residual = x;
 
     x = ops::op_clamp_scalar(runtime, x, -gradient_clipping_, gradient_clipping_);
     x = norm_pre_attn_->forward(runtime, x);
     x = self_attn_->forward(runtime, x, pos_embed, block_masks);
-    if (dump_l0) {
-        maybe_dump_audio_f32(runtime, "l0_attn_raw", x);
-    }
     x = ops::op_clamp_scalar(runtime, x, -gradient_clipping_, gradient_clipping_);
     x = norm_post_attn_->forward(runtime, x);
     x = ops::op_add(runtime, residual, x);
-    if (dump_l0) {
-        maybe_dump_audio_f32(runtime, "l0_after_attn", x);
-    }
 
     x = lconv1d_->forward(runtime, x);
-    if (dump_l0) {
-        maybe_dump_audio_f32(runtime, "l0_lconv", x);
-    }
     x = feed_forward2_->forward(runtime, x);
-    if (dump_l0) {
-        maybe_dump_audio_f32(runtime, "l0_ffw2", x);
-    }
     x = ops::op_clamp_scalar(runtime, x, -gradient_clipping_, gradient_clipping_);
     return norm_out_->forward(runtime, x);
 }
@@ -728,7 +676,6 @@ infinilm::runtime::Tensor Gemma4AudioModel::forward(
 
     // 1. Subsampling Conv2d projection
     auto hidden_states = subsample_conv_projection_->forward(runtime, feat, mask_host);
-    maybe_dump_audio_f32(runtime, "subsample", hidden_states);
 
     const size_t T = hidden_states->size(0);
     const size_t chunk_size = cfg_.attention_chunk_size;
@@ -762,15 +709,10 @@ infinilm::runtime::Tensor Gemma4AudioModel::forward(
     // 3. Conformer layers
     for (size_t i = 0; i < layers_.size(); ++i) {
         hidden_states = layers_[i]->forward(runtime, hidden_states, rel_pos_embed_, block_masks);
-        if (i == 0) {
-            maybe_dump_audio_f32(runtime, "layer0", hidden_states);
-        }
     }
-    maybe_dump_audio_f32(runtime, "layer_last", hidden_states);
 
     // 4. Output projection [T, output_proj_dims]
     hidden_states = output_proj_->forward(runtime, hidden_states);
-    maybe_dump_audio_f32(runtime, "output_proj", hidden_states);
 
     // 5. Strip padding frames (keep mask_host[t] != 0) on GPU
     size_t valid_count = 0;

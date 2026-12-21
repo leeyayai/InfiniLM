@@ -25,6 +25,8 @@ public:
         const infinilm::InfinilmModel::Input &input,
         infinilm::global_state::ForwardContext &forward_context) const;
 
+    infinilm::runtime::Tensor embed_weight() const { return language_model_->embed_weight(); }
+
 private:
     Gemma4TextParsedConfig cfg_;
     std::shared_ptr<Gemma4TextModel> language_model_;

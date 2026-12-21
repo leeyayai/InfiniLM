@@ -71,6 +71,7 @@ private:
 
     infinilm::weights::Weight gate_up_proj_;
     infinilm::weights::Weight down_proj_;
+    mutable std::vector<float> expert_scales_host_;
 };
 
 } // namespace infinilm::models::gemma4

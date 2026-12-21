@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Phase 2A Vision + Text alignment test: InfiniLM (MetaX) vs HuggingFace eager."""
 
@@ -186,7 +187,7 @@ def run_infinilm(model_dir, processor, cases):
 
         engine.reset_cache(
             StaticKVCacheConfig(
-                max_batch_size=1, max_cache_len=max(2048, plen + max_new + 64)
+                max_batch_size=1, max_cache_len=max(int(os.environ.get("GEMMA4_MAX_CACHE_LEN", "2048")), plen + max_new + 64)
             )
         )
         gen_cfg = GenerationConfig(
@@ -211,6 +212,24 @@ def run_infinilm(model_dir, processor, cases):
     return results
 
 
+
+def _hf_worker(q, fn, args):
+    q.put(fn(*args))
+
+def _run_hf_isolated(*args):
+    import multiprocessing as mp
+    if os.environ.get("GEMMA4_ISOLATE_HF", "0") != "1":
+        return run_hf(*args)
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    proc = ctx.Process(target=_hf_worker, args=(q, run_hf, args))
+    proc.start()
+    res = q.get()
+    proc.join()
+    if proc.exitcode != 0:
+        raise RuntimeError(f"HF subprocess failed with code {proc.exitcode}")
+    return res
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-dir", default="/data/models/gemma-4-E2B-it")
@@ -220,7 +239,7 @@ def main():
     cases = make_test_cases()
 
     print(f"[1/2] Running HF eager Vision+Text on {len(cases)} cases ...")
-    hf_res = run_hf(args.model_dir, processor, cases)
+    hf_res = _run_hf_isolated(args.model_dir, processor, cases)
 
     print(f"[2/2] Running InfiniLM MetaX Vision+Text on {len(cases)} cases ...")
     lm_res = run_infinilm(args.model_dir, processor, cases)

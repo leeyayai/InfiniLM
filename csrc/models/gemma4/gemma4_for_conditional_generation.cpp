@@ -6,37 +6,9 @@
 
 #include <cstring>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <vector>
-
-#include <cstdlib>
-#include <fstream>
-namespace {
-void dump_dec_tensor_f32(infinilm::runtime::Runtime &runtime, const char *tag,
-                         const infinilm::runtime::Tensor &t) {
-    const char *dir = std::getenv("GEMMA4_DEC_DUMP_DIR");
-    if (!dir || !*dir || !t) {
-        return;
-    }
-    auto c = t->is_contiguous() ? t : t->contiguous(runtime);
-    const size_t n = c->numel();
-    std::vector<float> out(n, 0.0f);
-    if (c->dtype() == infinilm::runtime::DataType::kBFloat16) {
-        std::vector<uint16_t> raw(n);
-        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(uint16_t));
-        runtime.syncStream();
-        for (size_t i = 0; i < n; ++i) {
-            uint32_t u = static_cast<uint32_t>(raw[i]) << 16;
-            std::memcpy(&out[i], &u, sizeof(float));
-        }
-    } else if (c->dtype() == infinilm::runtime::DataType::kFloat32) {
-        runtime.memcpyD2H(out.data(), c->data(), n * sizeof(float));
-        runtime.syncStream();
-    }
-    std::ofstream ofs(std::string(dir) + "/lm_" + tag + ".bin", std::ios::binary);
-    ofs.write(reinterpret_cast<const char *>(out.data()), n * sizeof(float));
-}
-} // namespace
 
 namespace infinilm::models::gemma4 {
 
@@ -263,9 +235,6 @@ infinilm::runtime::Tensor Gemma4Model::forward(
     if (cfg_.hidden_size_per_layer_input > 0) {
         per_layer_inputs = language_model_->compute_per_layer_inputs(runtime, llm_ids_dev, inputs_embeds);
     }
-
-    dump_dec_tensor_f32(runtime, "dec_inputs_embeds", inputs_embeds);
-    dump_dec_tensor_f32(runtime, "dec_per_layer_inputs", per_layer_inputs);
     // 4. Optional bidirectional vision mask for sliding_attention layers (31B / 26B-A4B):
     //    HF create_masks_for_vision_model:
     //      full_attention    -> causal only (no bidirectional)
@@ -343,10 +312,12 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
         model_ = this->bind_child(
             "model",
             std::make_shared<Gemma4Model>(runtime, cfg_, model_config_, rank_info, attention_backend));
-        lm_head_ = this->bind_child(
-            "lm_head",
-            std::make_shared<infinilm::layers::linear::ReplicatedLinear>(
-                runtime, cfg_.hidden_size, cfg_.vocab_size, false, dtype));
+        if (!cfg_.tie_word_embeddings) {
+            lm_head_ = this->bind_child(
+                "lm_head",
+                std::make_shared<infinilm::layers::linear::ReplicatedLinear>(
+                    runtime, cfg_.hidden_size, cfg_.vocab_size, false, dtype));
+        }
 
         if (cfg_.final_logit_softcapping > 0.0) {
             const float cap = static_cast<float>(cfg_.final_logit_softcapping);
@@ -370,7 +341,37 @@ infinilm::InfinilmModel::Output Gemma4ForConditionalGeneration::forward(
     auto &runtime = forward_context.require_runtime();
     auto hidden_states = model_->forward(input, forward_context);
     auto hs_mut = hidden_states;
-    auto logits = lm_head_->forward(runtime, hs_mut);
+    infinilm::runtime::Tensor logits;
+    if (lm_head_) {
+        logits = lm_head_->forward(runtime, hs_mut);
+    } else {
+        auto w = model_->embed_weight(); // [vocab_size, hidden_size]
+        auto w_t = w->permute({1, 0});   // zero-copy [hidden_size, vocab_size]
+        const size_t b = hs_mut->shape()[0];
+        const size_t s_len = hs_mut->shape()[1];
+        const size_t h = hs_mut->shape()[2];
+        const size_t v = w->shape()[0];
+        auto hs_2d = hs_mut->is_contiguous() ? hs_mut->view({b * s_len, h})
+                                             : hs_mut->contiguous(runtime)->view({b * s_len, h});
+        auto out_2d = infinilm::runtime::Tensor::empty(runtime, {b * s_len, v}, hs_2d->dtype());
+        const auto dev_type = runtime.device().type();
+        const auto selected = infini::ops::Gemm::DefaultConfig(dev_type);
+        infini::ops::GemmConfig gemm_cfg{infini::ops::GemmConfig::Fp32Precision::DefaultFast};
+        gemm_cfg.set_implementation_index(selected.implementation_index());
+        infinilm::execution::submit<infini::ops::Gemm>(
+            runtime,
+            infinilm::execution::RecordingPolicy::DeviceOnly,
+            gemm_cfg,
+            hs_2d,
+            w_t,
+            std::optional<infinilm::runtime::Tensor>{},
+            std::optional<float>{1.0f},
+            std::optional<float>{0.0f},
+            std::optional<int>{},
+            std::optional<int>{},
+            out_2d);
+        logits = out_2d->view({b, s_len, v});
+    }
     if (cfg_.final_logit_softcapping > 0.0) {
         logits = ops::op_logit_softcap(runtime, logits, two_over_cap_, two_times_cap_, neg_cap_);
     }

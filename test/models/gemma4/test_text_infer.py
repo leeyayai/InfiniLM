@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Phase 1 full text alignment test: 20 fixed prompts + 1 long-context (>600 tokens) sliding-window test."""
 
@@ -85,7 +86,7 @@ def run_infinilm(model_dir: str, tok, prompts: list[str], max_new_tokens: int):
         distributed_config=DistConfig(1),
     )
     load_model_state_dict_by_file(engine, model_dir, dtype=infinicore.bfloat16)
-    engine.reset_cache(StaticKVCacheConfig(max_batch_size=1, max_cache_len=2048))
+    engine.reset_cache(StaticKVCacheConfig(max_batch_size=1, max_cache_len=int(os.environ.get("GEMMA4_MAX_CACHE_LEN", "2048"))))
 
     outputs = []
     for p in prompts:
@@ -109,6 +110,24 @@ def run_infinilm(model_dir: str, tok, prompts: list[str], max_new_tokens: int):
         )
     return outputs
 
+
+
+def _hf_worker(q, fn, args):
+    q.put(fn(*args))
+
+def _run_hf_isolated(*args):
+    import multiprocessing as mp
+    if os.environ.get("GEMMA4_ISOLATE_HF", "0") != "1":
+        return run_hf(*args)
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    proc = ctx.Process(target=_hf_worker, args=(q, run_hf, args))
+    proc.start()
+    res = q.get()
+    proc.join()
+    if proc.exitcode != 0:
+        raise RuntimeError(f"HF subprocess failed with code {proc.exitcode}")
+    return res
 
 def main():
     parser = argparse.ArgumentParser()

@@ -5,36 +5,6 @@
 #include <exception>
 #include <stdexcept>
 
-#include <cstdlib>
-#include <cstring>
-#include <fstream>
-namespace {
-void dump_text_tensor_f32(infinilm::runtime::Runtime &runtime, const char *tag,
-                          const infinilm::runtime::Tensor &t) {
-    const char *dir = std::getenv("GEMMA4_DEC_DUMP_DIR");
-    if (!dir || !*dir || !t) {
-        return;
-    }
-    auto c = t->is_contiguous() ? t : t->contiguous(runtime);
-    const size_t n = c->numel();
-    std::vector<float> out(n, 0.0f);
-    if (c->dtype() == infinilm::runtime::DataType::kBFloat16) {
-        std::vector<uint16_t> raw(n);
-        runtime.memcpyD2H(raw.data(), c->data(), n * sizeof(uint16_t));
-        runtime.syncStream();
-        for (size_t i = 0; i < n; ++i) {
-            uint32_t u = static_cast<uint32_t>(raw[i]) << 16;
-            std::memcpy(&out[i], &u, sizeof(float));
-        }
-    } else if (c->dtype() == infinilm::runtime::DataType::kFloat32) {
-        runtime.memcpyD2H(out.data(), c->data(), n * sizeof(float));
-        runtime.syncStream();
-    }
-    std::ofstream ofs(std::string(dir) + "/lm_" + tag + ".bin", std::ios::binary);
-    ofs.write(reinterpret_cast<const char *>(out.data()), n * sizeof(float));
-}
-} // namespace
-
 namespace infinilm::models::gemma4 {
 
 Gemma4TextMLP::Gemma4TextMLP(
@@ -388,9 +358,6 @@ infinilm::runtime::Tensor Gemma4TextModel::forward_from_embeddings(
             layer_ple = per_layer_inputs->narrow({{2, i, 1}})->contiguous(runtime)->view({batch_size, seq_len, cfg_.hidden_size_per_layer_input});
         }
         hidden_states = layers_[i]->forward(positions, hidden_states, layer_ple, forward_context, shared_kv, sliding_vision_mask);
-        if (i == 0) {
-            dump_text_tensor_f32(runtime, "dec_layer0_out", hidden_states);
-        }
     }
     return norm_->forward(runtime, hidden_states);
 }
